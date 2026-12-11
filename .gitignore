@@ -1,0 +1,33 @@
+﻿# Public-worktree exclusions
+
+# Game files and game-derived material
+inputs/
+private/
+*.idb
+*.i64
+*.til
+*.nam
+*.map
+*.dmp
+*.core
+*.so
+*.dll
+*.exe
+*.apk
+*.aab
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+*.sym
+
+# Local tool and build state
+build/
+out/
+.cache/
+.gradle/
+.idea/
+.vscode/
+__pycache__/
+*.pyc
