@@ -41,5 +41,5 @@ jobs:
           -DANDROID_ABI=arm64-v8a
           -DANDROID_PLATFORM=android-28
           -DBUILD_TESTING=OFF
-      - name: Compile the guest address-space runtime for Android ARM64
-        run: cmake --build build/android-arm64 --target guest_address_space --parallel 1
+      - name: Compile the memory runtime and GLES 3 shader translator for Android ARM64
+        run: cmake --build build/android-arm64 --target guest_address_space recomp_graphics --parallel 1
