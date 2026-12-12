@@ -221,7 +221,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
         run: |
-          gh release download runtime-c803098 --repo shietgrupe-cpu13/AoE2HDFiles --pattern runtime-c803098.zip
+          gh release download runtime-d684bfc --repo shietgrupe-cpu13/AoE2HDFiles --pattern runtime-d684bfc.zip
           if ($LASTEXITCODE -ne 0) { throw 'Missing pinned runtime bundle' }
           Remove-Item Env:GH_TOKEN
           python -B .private/ci/reuse_objects.py *> restricted-diagnostics/reuse-objects.log
