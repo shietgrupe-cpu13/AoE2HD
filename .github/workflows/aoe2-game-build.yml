@@ -288,6 +288,9 @@ jobs:
       - name: Build private AoK first-boot ARM64 APK
         shell: pwsh
         working-directory: .third_party/battle-realms-recomp/recompapp
+        env:
+          AOE2_ANDROID_KEYSTORE_B64: ${{ secrets.AOE2_ANDROID_KEYSTORE_B64 }}
+          AOE2_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.AOE2_ANDROID_KEYSTORE_PASSWORD }}
         run: |
           & '.\gradlew.bat' --no-daemon --max-workers=2 `
             '-PrecompLib=../build/recomp/librecomp.a' `
@@ -300,6 +303,31 @@ jobs:
           $apks = @(Get-ChildItem -LiteralPath 'build/outputs/apk/debug' -Filter '*.apk' -File)
           if ($apks.Count -ne 1) { throw "Expected one debug APK, found $($apks.Count)" }
           $apk = $apks[0].FullName
+          if ([string]::IsNullOrEmpty($env:AOE2_ANDROID_KEYSTORE_B64) -or
+              [string]::IsNullOrEmpty($env:AOE2_ANDROID_KEYSTORE_PASSWORD)) {
+            throw 'Stable private Android signing credentials are missing'
+          }
+          $keyStore = Join-Path $env:RUNNER_TEMP 'aoe2hd-debug.p12'
+          $signedApk = Join-Path $env:RUNNER_TEMP 'aoe2hd-debug-stable.apk'
+          [IO.File]::WriteAllBytes($keyStore, [Convert]::FromBase64String($env:AOE2_ANDROID_KEYSTORE_B64))
+          $buildTools = Get-ChildItem -LiteralPath (Join-Path $env:ANDROID_HOME 'build-tools') -Directory |
+            Where-Object { $_.Name -match '^\d+(\.\d+){1,3}$' -and (Test-Path (Join-Path $_.FullName 'apksigner.bat')) } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (-not $buildTools) { throw 'Android apksigner was not installed' }
+          $apksigner = Join-Path $buildTools.FullName 'apksigner.bat'
+          try {
+            & $apksigner sign --ks $keyStore --ks-type PKCS12 --ks-key-alias aoe2hd-debug `
+              --ks-pass env:AOE2_ANDROID_KEYSTORE_PASSWORD `
+              --key-pass env:AOE2_ANDROID_KEYSTORE_PASSWORD `
+              --out $signedApk $apk
+            if ($LASTEXITCODE -ne 0) { throw 'Stable APK signing failed' }
+            & $apksigner verify --verbose --print-certs $signedApk
+            if ($LASTEXITCODE -ne 0) { throw 'Stable APK signature verification failed' }
+            Move-Item -LiteralPath $signedApk -Destination $apk -Force
+          } finally {
+            Remove-Item -LiteralPath $keyStore -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $signedApk -Force -ErrorAction SilentlyContinue
+          }
           if ((Get-Item -LiteralPath $apk).Length -lt 1024) { throw 'APK output is missing or empty' }
           $metadataPath = Join-Path (Split-Path -Parent $apk) 'output-metadata.json'
           if (-not (Test-Path -LiteralPath $metadataPath)) { throw 'Gradle APK metadata is missing' }
