@@ -158,6 +158,81 @@ def _op_pcmpistri(self, insn, ops):
     return lines
 
 
+def _ymm_index(self, insn, op):
+    name = insn.reg_name(op.reg).lower() if op.type == CS_OP_REG else ""
+    if not name.startswith("ymm") or not name[3:].isdigit():
+        raise Unsupported("expected a YMM register operand")
+    index = int(name[3:])
+    if not 0 <= index < 8:
+        raise Unsupported("YMM register outside 32-bit guest state")
+    return index
+
+
+def _ymm_source(self, insn, op):
+    """Return low/high Xmm temporaries and their aligned-safe load statements."""
+    low, high = self.tmp(), self.tmp()
+    if op.type == CS_OP_REG:
+        index = _ymm_index(self, insn, op)
+        lines = [f"Xmm {low} = cpu->xmm[{index}];",
+                 f"Xmm {high} = cpu->ymm_hi[{index}];"]
+    elif op.type == CS_OP_MEM and op.size == 32:
+        address = self.mem_address(insn, op)
+        base = self.tmp()
+        lines = [f"uint32_t {base} = {address};", f"Xmm {low}, {high};",
+                 f"__builtin_memcpy(&{low}, recomp_ptr({base}), sizeof({low}));",
+                 f"__builtin_memcpy(&{high}, recomp_ptr({base} + 16u), sizeof({high}));"]
+    else:
+        raise Unsupported("256-bit YMM source form")
+    return low, high, lines
+
+
+def _op_vxorps(self, insn, ops):
+    if len(ops) != 3:
+        raise Unsupported("vxorps operand form")
+    dst = _ymm_index(self, insn, ops[0])
+    a_low, a_high, a_lines = _ymm_source(self, insn, ops[1])
+    b_low, b_high, b_lines = _ymm_source(self, insn, ops[2])
+    lines = a_lines + b_lines
+    for lane in range(4):
+        lines.append(f"cpu->xmm[{dst}].u32[{lane}] = {a_low}.u32[{lane}] ^ {b_low}.u32[{lane}];")
+        lines.append(f"cpu->ymm_hi[{dst}].u32[{lane}] = {a_high}.u32[{lane}] ^ {b_high}.u32[{lane}];")
+    return lines
+
+
+def _ymm_equal(self, insn, ops, field, lanes, ones):
+    if len(ops) != 3:
+        raise Unsupported(f"{insn.mnemonic} operand form")
+    dst = _ymm_index(self, insn, ops[0])
+    a_low, a_high, a_lines = _ymm_source(self, insn, ops[1])
+    b_low, b_high, b_lines = _ymm_source(self, insn, ops[2])
+    lines = a_lines + b_lines
+    for lane in range(lanes):
+        lines.append(f"cpu->xmm[{dst}].{field}[{lane}] = ({a_low}.{field}[{lane}] == {b_low}.{field}[{lane}] ? {ones} : 0u);")
+        lines.append(f"cpu->ymm_hi[{dst}].{field}[{lane}] = ({a_high}.{field}[{lane}] == {b_high}.{field}[{lane}] ? {ones} : 0u);")
+    return lines
+
+
+def _op_vpcmpeqb(self, insn, ops):
+    return _ymm_equal(self, insn, ops, "u8", 16, "0xffu")
+
+
+def _op_vpcmpeqw(self, insn, ops):
+    return _ymm_equal(self, insn, ops, "u16", 8, "0xffffu")
+
+
+def _op_vpmovmskb(self, insn, ops):
+    if len(ops) != 2:
+        raise Unsupported("vpmovmskb operand form")
+    src = _ymm_index(self, insn, ops[1])
+    mask = self.tmp()
+    lines = [f"uint32_t {mask} = 0u;"]
+    for lane in range(16):
+        lines.append(f"if (cpu->xmm[{src}].u8[{lane}] & 0x80u) {mask} |= (1u << {lane});")
+        lines.append(f"if (cpu->ymm_hi[{src}].u8[{lane}] & 0x80u) {mask} |= (1u << {lane + 16});")
+    lines.append(f"cpu->eax = {mask};")
+    return lines
+
+
 def _loop(self, insn, ops, condition: str):
     if len(ops) != 1 or ops[0].type != CS_OP_IMM:
         raise Unsupported(f"{insn.mnemonic} target form")
@@ -230,6 +305,10 @@ def install(emitter_class) -> None:
         "_op_fidiv": _op_fidiv,
         "_op_fisub": _op_fisub,
         "_op_pcmpistri": _op_pcmpistri,
+        "_op_vxorps": _op_vxorps,
+        "_op_vpcmpeqb": _op_vpcmpeqb,
+        "_op_vpcmpeqw": _op_vpcmpeqw,
+        "_op_vpmovmskb": _op_vpmovmskb,
         "_op_loop": _op_loop,
         "_op_loope": _op_loope,
         "_op_loopne": _op_loopne,
