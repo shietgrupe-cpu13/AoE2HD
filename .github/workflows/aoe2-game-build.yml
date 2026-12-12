@@ -122,8 +122,8 @@ jobs:
           $identity = @('eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
           $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join "`n"))
           $cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-          "AOE_LIFT_CACHE_KEY=$cacheKey" >> $env:GITHUB_ENV
-          "AOE_LIFT_CACHE_TAG=aokhd-lift-$cacheKey" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
+          Set-Content -LiteralPath 'private-lift-cache/cache-tag.txt' -Value "aokhd-lift-$cacheKey" -NoNewline -Encoding ascii
           'AOE_LIFT_CACHE_HIT=false' >> $env:GITHUB_ENV
 
       - name: Stage private image metadata for either cache path
@@ -138,14 +138,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
         run: |
-          New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
-          $previousPreference = $ErrorActionPreference
-          $ErrorActionPreference = 'Continue'
-          & gh release download $env:AOE_LIFT_CACHE_TAG --repo shietgrupe-cpu13/AoE2HDFiles --pattern aoe2-lift-cache.zip --dir private-lift-cache *> restricted-diagnostics/lift-cache-download.log
-          $download = $LASTEXITCODE
-          $ErrorActionPreference = $previousPreference
+          $tag = Get-Content -Raw -LiteralPath 'private-lift-cache/cache-tag.txt'
+          python -B .github/scripts/private_lift_cache.py download $tag 'private-lift-cache' 'private-lift-cache/cache-status.txt' *> restricted-diagnostics/lift-cache-download.log
+          $cacheCommand = $LASTEXITCODE
           Remove-Item Env:GH_TOKEN
-          if ($download -eq 0) {
+          if ($cacheCommand -ne 0) { throw 'Private translation cache lookup failed; restricted diagnostics will be retained' }
+          $cacheStatus = (Get-Content -Raw -LiteralPath 'private-lift-cache/cache-status.txt').Trim()
+          if ($cacheStatus -eq 'HIT') {
             Expand-Archive -LiteralPath 'private-lift-cache/aoe2-lift-cache.zip' -DestinationPath 'private-lift-cache/unpacked' -Force
             $build = Join-Path (Resolve-Path '.third_party/battle-realms-recomp') 'build/recomp'
             Copy-Item -Path 'private-lift-cache/unpacked/src/*' -Destination (Join-Path $build 'src') -Recurse -Force
@@ -153,8 +152,10 @@ jobs:
             Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/blockers.json' -Destination (Join-Path $build 'reports/blockers.json') -Force
             'AOE_LIFT_CACHE_HIT=true' >> $env:GITHUB_ENV
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact translation output restored from the private cache.'
-          } else {
+          } elseif ($cacheStatus -eq 'MISS') {
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact private translation cache unavailable; translating this input once.'
+          } else {
+            throw 'Private translation cache lookup returned an invalid status'
           }
 
       - name: Lift AoK HD.exe when the exact generated-source cache misses
@@ -188,6 +189,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
         run: |
+          $tag = Get-Content -Raw -LiteralPath 'private-lift-cache/cache-tag.txt'
           $build = Join-Path (Resolve-Path '.third_party/battle-realms-recomp') 'build/recomp'
           New-Item -ItemType Directory -Force -Path 'private-lift-cache/src', 'private-lift-cache/reports' | Out-Null
           Copy-Item -Path (Join-Path $build 'src/*') -Destination 'private-lift-cache/src' -Recurse -Force
@@ -195,13 +197,10 @@ jobs:
           Push-Location 'private-lift-cache'
           Compress-Archive -Path 'src', 'reports' -DestinationPath (Join-Path $env:GITHUB_WORKSPACE 'aoe2-lift-cache.zip') -Force
           Pop-Location
-          gh release create $env:AOE_LIFT_CACHE_TAG 'aoe2-lift-cache.zip' `
-            --repo shietgrupe-cpu13/AoE2HDFiles --target main --draft --prerelease `
-            --title 'Private AoE2 translation cache' `
-            --notes 'Exact input/toolchain keyed generated sources. Private Actions cache only.' *> restricted-diagnostics/lift-cache-upload.log
-          $upload = $LASTEXITCODE
+          python -B .github/scripts/private_lift_cache.py upload $tag 'aoe2-lift-cache.zip' 'private-lift-cache/upload-status.txt' *> restricted-diagnostics/lift-cache-upload.log
+          $uploadCommand = $LASTEXITCODE
           Remove-Item Env:GH_TOKEN
-          if ($upload -eq 0) {
+          if ($uploadCommand -eq 0 -and (Get-Content -Raw -LiteralPath 'private-lift-cache/upload-status.txt').Trim() -eq 'SAVED') {
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Generated sources saved to the private exact-input cache.'
           } else {
             Write-Warning 'Could not save the private translation cache; continuing with this build.'
