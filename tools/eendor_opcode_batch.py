@@ -89,6 +89,75 @@ def _op_fisub(self, insn, ops):
     return _x87_integer_arithmetic(self, insn, ops, "-")
 
 
+def _op_pcmpistri(self, insn, ops):
+    if len(ops) != 3 or ops[2].type != CS_OP_IMM:
+        raise Unsupported("pcmpistri operand form")
+    control = ops[2].imm & 0xFF
+    # These are the only controls present in the current executable corpus:
+    # unsigned byte equal-any (reverse index) and equal-ordered (forward index).
+    if control not in (0x0C, 0x40):
+        raise Unsupported(f"pcmpistri control 0x{control:02x}")
+    dst = self._xmm_index(insn, ops[0])
+    a, b = self.tmp(), self.tmp()
+    len_a, len_b, mask = self.tmp(), self.tmp(), self.tmp()
+    i, j = self.tmp(), self.tmp()
+    lines = [f"Xmm {a} = cpu->xmm[{dst}];"]
+    if ops[1].type == CS_OP_REG and self._is_xmm(insn, ops[1]):
+        lines.append(f"Xmm {b} = cpu->xmm[{self._xmm_index(insn, ops[1])}];")
+    elif ops[1].type == CS_OP_MEM and ops[1].size == 16:
+        address = self.mem_address(insn, ops[1])
+        lines.extend([f"Xmm {b};", f"__builtin_memcpy(&{b}, recomp_ptr({address}), sizeof({b}));"])
+    else:
+        raise Unsupported("pcmpistri source form")
+
+    lines.extend([
+        f"uint32_t {len_a} = 0u, {len_b} = 0u;",
+        f"while ({len_a} < 16u && {a}.u8[{len_a}] != 0u) ++{len_a};",
+        f"while ({len_b} < 16u && {b}.u8[{len_b}] != 0u) ++{len_b};",
+        f"uint32_t {mask} = 0u;",
+    ])
+    if control == 0x40:
+        lines.extend([
+            f"for (uint32_t {i} = 0u; {i} < {len_b}; ++{i}) {{",
+            f"  for (uint32_t {j} = 0u; {j} < {len_a}; ++{j}) {{",
+            f"    if ({b}.u8[{i}] == {a}.u8[{j}]) {{ {mask} |= (1u << {i}); break; }}",
+            "  }",
+            "}",
+        ])
+    else:
+        equal, k = self.tmp(), self.tmp()
+        lines.extend([
+            f"for (uint32_t {i} = 0u; {i} < 16u; ++{i}) {{",
+            f"  if ({i} + {len_a} > {len_b}) break;",
+            f"  uint32_t {equal} = 1u;",
+            f"  for (uint32_t {k} = 0u; {k} < {len_a}; ++{k}) {{",
+            f"    if ({a}.u8[{k}] != {b}.u8[{i} + {k}]) {equal} = 0u;",
+            "  }",
+            f"  if ({equal}) {mask} |= (1u << {i});",
+            "}",
+        ])
+
+    index, bit = self.tmp(), self.tmp()
+    lines.extend([f"uint32_t {index} = 16u;", f"uint32_t {bit} = {mask};"])
+    if control == 0x40:
+        lines.extend([
+            f"if ({bit}) {{ {index} = 31u - (uint32_t)__builtin_clz({bit}); }}",
+        ])
+    else:
+        lines.extend([
+            f"if ({bit}) {{ {index} = (uint32_t)__builtin_ctz({bit}); }}",
+        ])
+    lines.extend([
+        f"cpu->ecx = {index};",
+        "cpu->flags_op = FLAGS_NONE;",
+        "cpu->flags_eager &= ~(FLAG_CF | FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF | FLAG_OF);",
+        f"cpu->flags_eager |= ({mask} != 0u ? FLAG_CF : 0u) |",
+        f"  ({len_b} < 16u ? FLAG_ZF : 0u) | ({len_a} < 16u ? FLAG_SF : 0u) |",
+        f"  (({mask} & 1u) ? FLAG_OF : 0u);",
+    ])
+    return lines
+
+
 def _loop(self, insn, ops, condition: str):
     if len(ops) != 1 or ops[0].type != CS_OP_IMM:
         raise Unsupported(f"{insn.mnemonic} target form")
@@ -160,6 +229,7 @@ def install(emitter_class) -> None:
         "_op_pinsrb": _op_pinsrb,
         "_op_fidiv": _op_fidiv,
         "_op_fisub": _op_fisub,
+        "_op_pcmpistri": _op_pcmpistri,
         "_op_loop": _op_loop,
         "_op_loope": _op_loope,
         "_op_loopne": _op_loopne,

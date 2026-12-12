@@ -96,7 +96,7 @@ jobs:
 
       - name: Install pinned lift dependencies
         shell: pwsh
-        run: python -m pip install pefile==2023.2.7 capstone==5.0.6
+        run: python -m pip install pefile==2023.2.7 capstone==5.0.6 unicorn==2.1.4
 
       - name: Set up JDK for Android SDK and Gradle
         uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
@@ -270,6 +270,7 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $ndk 'toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe'))) {
             throw "Android NDK 28.2.13676358 was not installed at $ndk"
           }
+          $compileClock = [System.Diagnostics.Stopwatch]::StartNew()
           & '.\recomp\build_recomp.ps1' `
             -Ndk $ndk `
             -Src 'build/recomp/src' `
@@ -281,6 +282,9 @@ jobs:
             -WithoutCampaign `
             -Modules @() *> ../../restricted-diagnostics/native-build.log
           if ($LASTEXITCODE -ne 0) { throw 'Eendor Android ARM64 archive build failed; private diagnostic bundle will be retained' }
+          $compileClock.Stop()
+          @{ arm64_compile_seconds = [Math]::Round($compileClock.Elapsed.TotalSeconds, 3) } |
+            ConvertTo-Json | Set-Content -LiteralPath 'build/recomp/arm64-time.json' -Encoding utf8
 
       - name: Verify archive and write exact-build report
         shell: pwsh
@@ -308,6 +312,21 @@ jobs:
             object_members = $members.Count
           }
           $report | ConvertTo-Json | Set-Content -LiteralPath 'build/recomp/archive-report.json' -Encoding utf8
+          $blockers = Get-Content -Raw -LiteralPath 'build/recomp/reports/blockers.json' | ConvertFrom-Json -AsHashtable
+          $buildTime = Get-Content -Raw -LiteralPath 'build/recomp/arm64-time.json' | ConvertFrom-Json -AsHashtable
+          $performance = [ordered]@{
+            schema = 'aoe2hd-private-build-performance-v1'
+            source_sha = '${{ github.sha }}'
+            functions = $blockers.functions
+            fully_lifted = $blockers.fully_lifted
+            instructions = $blockers.instructions
+            lifted_instructions = $blockers.lifted
+            unsupported_instructions = $blockers.failed
+            translation_seconds = $blockers.translation_seconds
+            peak_working_set_bytes = $blockers.peak_working_set_bytes
+            arm64_compile_seconds = $buildTime.arm64_compile_seconds
+          }
+          $performance | ConvertTo-Json | Set-Content -LiteralPath '../../restricted-diagnostics/performance.json' -Encoding utf8
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'ARM64 archive validated for Android packaging.'
 
       - name: Restore Gradle dependency and wrapper downloads
@@ -325,6 +344,7 @@ jobs:
           AOE2_ANDROID_KEYSTORE_B64: ${{ secrets.AOE2_ANDROID_KEYSTORE_B64 }}
           AOE2_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.AOE2_ANDROID_KEYSTORE_PASSWORD }}
         run: |
+          $packageClock = [System.Diagnostics.Stopwatch]::StartNew()
           & '.\gradlew.bat' --no-daemon --max-workers=2 `
             '-PrecompLib=../build/recomp/librecomp.a' `
             '-PbundleGameData=false' `
@@ -384,6 +404,12 @@ jobs:
           }
           $reportPath = Join-Path (Split-Path -Parent $apk) 'aokhd-firstboot-report.json'
           $report | ConvertTo-Json | Set-Content -LiteralPath $reportPath -Encoding utf8
+          $packageClock.Stop()
+          $performancePath = Join-Path $env:GITHUB_WORKSPACE 'restricted-diagnostics/performance.json'
+          $performance = Get-Content -Raw -LiteralPath $performancePath | ConvertFrom-Json -AsHashtable
+          $performance.apk_packaging_seconds = [Math]::Round($packageClock.Elapsed.TotalSeconds, 3)
+          $performance.translation_cache_hit = ('${{ env.AOE_LIFT_CACHE_HIT }}' -eq 'true')
+          $performance | ConvertTo-Json | Set-Content -LiteralPath $performancePath -Encoding utf8
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "`nAPK integrity report and digest stored only in the private release."
 
       - name: Publish private APK as a draft release asset
@@ -400,7 +426,9 @@ jobs:
           if (-not (Test-Path -LiteralPath $importAudit)) { throw 'Private import coverage report is missing' }
           $tag = 'aokhd-firstboot-${{ github.run_id }}'
           $blockers = '.third_party/battle-realms-recomp/build/recomp/reports/blockers.json'
-          gh release create $tag $apks[0].FullName $report $blockers $importAudit `
+          $performance = 'restricted-diagnostics/performance.json'
+          if (-not (Test-Path -LiteralPath $performance)) { throw 'Private performance report is missing' }
+          gh release create $tag $apks[0].FullName $report $blockers $importAudit $performance `
             --repo shietgrupe-cpu13/AoE2HDFiles `
             --target main `
             --draft `
