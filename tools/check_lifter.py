@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, "upstream/recomp")
 from recompile import Recompiler, has_fallthrough
-from near_return import Decoder, NearReturn
+from near_return import Decoder, MpxBranch, NearReturn
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
 from unicorn.x86_const import UC_X86_REG_ESP, UC_X86_REG_EIP
 
@@ -15,12 +15,12 @@ cpu.md = Decoder(cpu.md)
 cpu.emitted_entries = {}
 cpu.dropped_entries = []
 checks = []
-for hexcode in ("f2c3", "f2c21000", "c3", "c21000", "f2ae", "f2ff10"):
+for hexcode in ("f2c3", "f2c21000", "c3", "c21000", "f2ae"):
     data = bytes.fromhex(hexcode)
     ins = next(cpu.md.disasm(data, 0x1000))
     assert ins.size == len(data)
-    if hexcode in ("f2ae", "f2ff10"):
-        assert not isinstance(ins, NearReturn)
+    if hexcode == "f2ae":
+        assert not isinstance(ins, MpxBranch)
         continue
     assert ins.mnemonic == "ret" and not has_fallthrough(ins.mnemonic)
     stmts = cpu.translate(ins, 0x1000)
@@ -35,6 +35,21 @@ for hexcode in ("f2c3", "f2c21000", "c3", "c21000", "f2ae", "f2ff10"):
     checks.append(f"void run{hexcode}(Cpu *cpu) {{ {' '.join(stmts)} }}")
     checks.append(f"void check{hexcode}(void) {{ Cpu c={{8192}}; run{hexcode}(&c); assert(c.esp == {sp}); }}")
 
+branches = {
+    "f27500": "jne", "f20f8500000000": "jne", "f2e800000000": "call",
+    "f2ff10": "call", "f2e900000000": "jmp", "f2ffe0": "jmp", "f27300": "jae",
+}
+for hexcode, mnemonic in branches.items():
+    ins = next(cpu.md.disasm(bytes.fromhex(hexcode), 0x1000))
+    assert isinstance(ins, MpxBranch) and not isinstance(ins, NearReturn)
+    assert ins.mnemonic == mnemonic and ins.size == len(bytes.fromhex(hexcode))
+    assert ins.bytes == bytes.fromhex(hexcode)
+    assert cpu.translate(ins, 0x1000), f"BND {mnemonic} did not translate"
+    if mnemonic == "jmp":
+        assert not has_fallthrough(ins.mnemonic)
+    elif mnemonic in ("jne", "jae"):
+        assert has_fallthrough(ins.mnemonic)
+
 source = "#include <assert.h>\ntypedef struct { unsigned esp; } Cpu;\n"
 source += "\n".join(checks) + "\nint main(void) {"
 source += "".join(line.split()[1].split("(")[0] + "();" for line in checks[1::2]) + "}"
@@ -44,4 +59,4 @@ cpu.code_at = lambda addr, size: bytes.fromhex("0f050f05f2c3")
 body, good, bad = cpu.emit_function(dict(name="fixture", ea=4096, end=4102,
     size=6, chunks=[dict(start=4096, end=4102)]))
 assert (good, bad) == (1, 2) and body.count("recomp_not_lifted") == 2
-print("4 compiled returns matched Unicorn stack deltas, 2 prefix controls, 2 independent stops")
+print("4 returns matched Unicorn stack deltas; 7 BND branches normalized; 1 non-branch prefix and 2 independent stops")
