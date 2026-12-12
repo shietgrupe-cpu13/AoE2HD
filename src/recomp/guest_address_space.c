@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "aoe2hd/recomp/guest_address_space.h"
+#include "aoe2hd/recomp/x86_state.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -7,6 +8,10 @@
 #include <unistd.h>
 
 #define GUEST_SIZE (UINT64_C(1) << 32)
+
+// Eendor-generated functions access the active guest mapping through this
+// process-wide base. The runtime currently supports one guest image at a time.
+uint8_t *recomp_mem_base = NULL;
 
 static int page_range(const aoe_guest_address_space *space, uint64_t offset,
                       uint64_t size, uint64_t *start, uint64_t *length) {
@@ -27,6 +32,7 @@ static int page_range(const aoe_guest_address_space *space, uint64_t offset,
 
 int aoe_guest_reserve(aoe_guest_address_space *space) {
     if (!space) { errno = EINVAL; return -1; }
+    if (space->base || recomp_mem_base) { errno = EBUSY; return -1; }
     space->base = NULL;
     long page = sysconf(_SC_PAGESIZE);
     if (page <= 0) { errno = EINVAL; return -1; }
@@ -35,6 +41,7 @@ int aoe_guest_reserve(aoe_guest_address_space *space) {
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (base == MAP_FAILED) { space->page_size = 0; return -1; }
     space->base = (uint8_t *)base;
+    recomp_mem_base = space->base;
     return 0;
 }
 
@@ -73,6 +80,7 @@ int aoe_guest_decommit(aoe_guest_address_space *space, uint64_t offset,
 void aoe_guest_release(aoe_guest_address_space *space) {
     if (!space) return;
     if (space->base) munmap(space->base, (size_t)GUEST_SIZE);
+    if (recomp_mem_base == space->base) recomp_mem_base = NULL;
     space->base = NULL;
     space->page_size = 0;
 }

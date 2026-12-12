@@ -11,6 +11,8 @@ typedef struct aoe_guest_address_space {
     size_t page_size;
 } aoe_guest_address_space;
 
+// The Eendor ABI exposes one process-wide recomp_mem_base. Zero-initialize
+// the structure before use; only one guest address space may be active.
 // Reserves exactly 4 GiB as inaccessible virtual memory. The reservation is
 // sparse: physical pages are allocated only by commit().
 int aoe_guest_reserve(aoe_guest_address_space *space);

@@ -2,6 +2,7 @@
 #include "aoe2hd/recomp/guest_address_space.h"
 #include "aoe2hd/recomp/x86_state.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,6 +29,17 @@ static int faults_at(volatile uint8_t *address, int write_access) {
 int main(void) {
     aoe_guest_address_space space = {0};
     if (aoe_guest_reserve(&space) != 0) { perror("reserve 4 GiB"); return 1; }
+    if (recomp_mem_base != space.base) {
+        fputs("Eendor guest memory base was not bound\n", stderr);
+        aoe_guest_release(&space); return 1;
+    }
+    aoe_guest_address_space second = {0};
+    errno = 0;
+    if (aoe_guest_reserve(&second) == 0 || errno != EBUSY || recomp_mem_base != space.base) {
+        fputs("second guest mapping replaced the active Eendor base\n", stderr);
+        aoe_guest_release(&second);
+        aoe_guest_release(&space); return 1;
+    }
     const uint64_t offset = UINT64_C(0x10000000) + 3;
     if (aoe_guest_commit(&space, offset, 16, PROT_READ | PROT_WRITE) != 0) {
         perror("commit page"); aoe_guest_release(&space); return 1;
@@ -36,6 +48,11 @@ int main(void) {
                        UINT64_C(0x0123456789ABCDEF));
     if (recomp_mem_read64(space.base, (uint32_t)offset) != UINT64_C(0x0123456789ABCDEF)) {
         fputs("unaligned committed access mismatch\n", stderr);
+        aoe_guest_release(&space); return 1;
+    }
+    recomp_write32((uint32_t)offset, UINT32_C(0x89ABCDEF));
+    if (recomp_read32((uint32_t)offset) != UINT32_C(0x89ABCDEF)) {
+        fputs("Eendor global guest memory access mismatch\n", stderr);
         aoe_guest_release(&space); return 1;
     }
     const uint64_t page = offset - offset % space.page_size;
@@ -56,6 +73,10 @@ int main(void) {
         aoe_guest_release(&space); return 1;
     }
     aoe_guest_release(&space);
+    if (recomp_mem_base != NULL) {
+        fputs("Eendor guest memory base was not cleared\n", stderr);
+        return 1;
+    }
     puts("4 GiB guest reservation, page permissions, unaligned access, and faults: PASS");
     return 0;
 }
