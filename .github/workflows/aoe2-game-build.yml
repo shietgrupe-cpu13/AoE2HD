@@ -44,6 +44,7 @@ jobs:
             gamefiles/AoK HD.exe
             ci/prepare_eendor_aoe2_app.py
             ci/test_eendor_aoe2_injection.py
+            ci/test_eendor_opcode_batch.py
             ci/audit_eendor_imports.py
             ci/batch_lift.py
             ci/reuse_objects.py
@@ -116,11 +117,20 @@ jobs:
           ref: ${{ github.sha }}
           sparse-checkout: |
             tools/near_return.py
+            tools/eendor_opcode_batch.py
             include/aoe2hd/graphics/d3dx9_math.h
             src/graphics/d3dx9_math.c
           sparse-checkout-cone-mode: false
           path: .private/.public-core
           persist-credentials: false
+
+      - name: Verify batched Eendor opcode semantics on synthetic instructions
+        shell: pwsh
+        run: |
+          python -B .private/ci/test_eendor_opcode_batch.py `
+            --eendor-recomp '.third_party/battle-realms-recomp/recomp' `
+            --public-tools '.private/.public-core/tools'
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic Eendor opcode fixtures failed' }
 
       - name: Compute exact private translation cache identity
         shell: pwsh
@@ -129,7 +139,8 @@ jobs:
             '.private/gamefiles/AoK HD.exe',
             '.private/recomp-input/AoK-HD-brr-export.json',
             '.private/ci/batch_lift.py',
-            '.private/.public-core/tools/near_return.py'
+            '.private/.public-core/tools/near_return.py',
+            '.private/.public-core/tools/eendor_opcode_batch.py'
           ) + @(Get-ChildItem -LiteralPath '.third_party/battle-realms-recomp/recomp' -Recurse -Filter '*.py' -File | Sort-Object FullName | ForEach-Object FullName)
           $hashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
           $identity = @('eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
