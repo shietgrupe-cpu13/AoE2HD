@@ -37,7 +37,8 @@ done
 "$llvm/llvm-nm" -u bundle/jni/*.o > build/jni-undefined
 if grep -E ' U (egl|gl)[A-Z]' build/jni-undefined; then exit 1; fi
 cp build/android-arm64/export/*.a bundle/core/
-test "$(find bundle/core -name '*.a' | wc -l)" = 3
+test "$(find bundle/core -name '*.a' | wc -l)" = 4
+test -s bundle/core/liblan_discovery.a
 cp upstream/LICENSE bundle/LICENSE
 cp LICENSES/MojoShader-zlib.txt bundle/core/
 ccache --show-stats
