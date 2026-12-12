@@ -12,6 +12,7 @@ from unicorn.x86_const import UC_X86_REG_ESP, UC_X86_REG_EIP
 cpu = Recompiler(dict(functions=[], imports=[], switches=[]),
                  SimpleNamespace(OPTIONAL_HEADER=SimpleNamespace(ImageBase=0), sections=[]))
 cpu.md = Decoder(cpu.md)
+cpu._decoded = {}
 cpu.emitted_entries = {}
 cpu.dropped_entries = []
 checks = []

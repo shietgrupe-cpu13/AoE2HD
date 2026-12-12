@@ -103,7 +103,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: shietgrupe-cpu13/AoE2HD
-          ref: d684bfcc1e6f9c805ba7fc974e360edb2271b415
+          ref: fe1bef4c1c3c287d05cd6086310c2213205d5f31
           sparse-checkout: tools/near_return.py
           sparse-checkout-cone-mode: false
           path: .private/.public-core
