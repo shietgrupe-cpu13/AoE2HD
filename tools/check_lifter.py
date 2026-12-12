@@ -13,6 +13,7 @@ cpu = Recompiler(dict(functions=[], imports=[], switches=[]),
                  SimpleNamespace(OPTIONAL_HEADER=SimpleNamespace(ImageBase=0), sections=[]))
 cpu.md = Decoder(cpu.md)
 cpu._decoded = {}
+cpu._tmp_counter = 0
 cpu.emitted_entries = {}
 cpu.dropped_entries = []
 checks = []
