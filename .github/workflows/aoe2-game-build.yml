@@ -1,0 +1,360 @@
+name: AoE II HD ARM64 Android build (public runner, private inputs)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'tools/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/aoe2-game-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-android-archive-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    if: github.repository == 'shietgrupe-cpu13/AoE2HD'
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - name: Check out caller public source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check out only authorized private inputs and integration files
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: shietgrupe-cpu13/AoE2HDFiles
+          ref: main
+          token: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+          path: .private
+          lfs: false
+          sparse-checkout: |
+            recomp-input/AoK-HD-brr-export.json
+            gamefiles/AoK HD.exe
+            ci/prepare_eendor_aoe2_app.py
+            ci/batch_lift.py
+            ci/reuse_objects.py
+            ci/verify_aoe2_private_inputs.py
+            ci/android/AoEGameFolderImporter.java
+            ci/android/AoE2GameFolderBrowser.java
+            ci/android/AoE2LauncherScreen.java
+            ci/android/aoe2_launcher_icon.xml
+          sparse-checkout-cone-mode: false
+          persist-credentials: true
+
+      - name: Fetch only AoK HD.exe from private LFS
+        shell: pwsh
+        run: |
+          Push-Location .private
+          git lfs install --local
+          git lfs pull --include="gamefiles/AoK HD.exe"
+          $exe = Get-Item -LiteralPath 'gamefiles/AoK HD.exe'
+          if ($exe.Length -lt 1024 -or [IO.File]::ReadAllBytes($exe.FullName)[0] -ne 0x4d) {
+            throw 'Private executable is missing or invalid'
+          }
+          if (-not (Test-Path -LiteralPath 'recomp-input/AoK-HD-brr-export.json')) {
+            throw 'IDA-seeded export is missing'
+          }
+          Pop-Location
+          New-Item -ItemType Directory -Force -Path 'restricted-diagnostics' | Out-Null
+          python -B .private/ci/verify_aoe2_private_inputs.py '.private/gamefiles/AoK HD.exe' '.private/recomp-input/AoK-HD-brr-export.json' *> restricted-diagnostics/input-validation.log
+          if ($LASTEXITCODE -ne 0) { throw 'Private input validation failed; private diagnostics will be retained' }
+          Remove-Item -LiteralPath '.private/.git' -Recurse -Force
+
+      - name: Check out pinned MIT Eendor translator and runtime
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: eendor/battle-realms-recomp
+          ref: 3d29e9e4b8ff71adba49af738d8b5a2b541e65a4
+          path: .third_party/battle-realms-recomp
+          persist-credentials: false
+
+      - name: Set up pinned Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12.8'
+
+      - name: Install pinned lift dependencies
+        shell: pwsh
+        run: python -m pip install pefile==2023.2.7 capstone==5.0.6
+
+      - name: Set up JDK for Android SDK and Gradle
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android NDK for ARM64
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          accept-android-sdk-licenses: true
+          packages: ndk;28.2.13676358
+
+      - name: Load verified public decoder
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: shietgrupe-cpu13/AoE2HD
+          ref: d684bfcc1e6f9c805ba7fc974e360edb2271b415
+          sparse-checkout: tools/near_return.py
+          sparse-checkout-cone-mode: false
+          path: .public-core
+          persist-credentials: false
+
+      - name: Compute exact private translation cache identity
+        shell: pwsh
+        run: |
+          $files = @(
+            '.private/gamefiles/AoK HD.exe',
+            '.private/recomp-input/AoK-HD-brr-export.json',
+            '.private/ci/batch_lift.py',
+            '.public-core/tools/near_return.py'
+          ) + @(Get-ChildItem -LiteralPath '.third_party/battle-realms-recomp/recomp' -Recurse -Filter '*.py' -File | Sort-Object FullName | ForEach-Object FullName)
+          $hashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
+          $identity = @('eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
+          $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join "`n"))
+          $cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          "AOE_LIFT_CACHE_KEY=$cacheKey" >> $env:GITHUB_ENV
+          "AOE_LIFT_CACHE_TAG=aokhd-lift-$cacheKey" >> $env:GITHUB_ENV
+          'AOE_LIFT_CACHE_HIT=false' >> $env:GITHUB_ENV
+
+      - name: Stage private image metadata for either cache path
+        shell: pwsh
+        run: |
+          $build = Join-Path (Resolve-Path '.third_party/battle-realms-recomp') 'build/recomp'
+          New-Item -ItemType Directory -Force -Path (Join-Path $build 'src'), (Join-Path $build 'reports') | Out-Null
+          Copy-Item -LiteralPath '.private/recomp-input/AoK-HD-brr-export.json' -Destination (Join-Path $build 'game.json') -Force
+
+      - name: Restore only an exact private generated-source cache
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
+          gh release download $env:AOE_LIFT_CACHE_TAG --repo shietgrupe-cpu13/AoE2HDFiles --pattern aoe2-lift-cache.zip --dir private-lift-cache 2>$null
+          $download = $LASTEXITCODE
+          Remove-Item Env:GH_TOKEN
+          if ($download -eq 0) {
+            Expand-Archive -LiteralPath 'private-lift-cache/aoe2-lift-cache.zip' -DestinationPath 'private-lift-cache/unpacked' -Force
+            $build = Join-Path (Resolve-Path '.third_party/battle-realms-recomp') 'build/recomp'
+            Copy-Item -Path 'private-lift-cache/unpacked/src/*' -Destination (Join-Path $build 'src') -Recurse -Force
+            New-Item -ItemType Directory -Force -Path (Join-Path $build 'reports') | Out-Null
+            Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/blockers.json' -Destination (Join-Path $build 'reports/blockers.json') -Force
+            'AOE_LIFT_CACHE_HIT=true' >> $env:GITHUB_ENV
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact translation output restored from the private cache.'
+          } else {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact private translation cache unavailable; translating this input once.'
+          }
+
+      - name: Lift AoK HD.exe when the exact generated-source cache misses
+        if: env.AOE_LIFT_CACHE_HIT != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'restricted-diagnostics' | Out-Null
+          $brr = Resolve-Path '.third_party/battle-realms-recomp'
+          $build = Join-Path $brr 'build/recomp'
+          New-Item -ItemType Directory -Force -Path (Join-Path $build 'src'), (Join-Path $build 'reports') | Out-Null
+          Copy-Item -LiteralPath '.private/recomp-input/AoK-HD-brr-export.json' -Destination (Join-Path $build 'game.json') -Force
+          python -B .private/ci/batch_lift.py (Join-Path $brr 'recomp') `
+            '.private/recomp-input/AoK-HD-brr-export.json' `
+            '.private/gamefiles/AoK HD.exe' `
+            --out (Join-Path $build 'src') `
+            --report (Join-Path $build 'reports/lift-report.json') `
+            --prefix aokhd *> restricted-diagnostics/lift.log
+          if ($LASTEXITCODE -ne 0) { throw 'Eendor translation failed; private diagnostic bundle will be retained' }
+
+      - name: Check boot return and summarize all translation failures
+        shell: pwsh
+        run: |
+          $path = '.third_party/battle-realms-recomp/build/recomp/reports/blockers.json'
+          $stats = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json -AsHashtable
+          if ($stats.boot_return_lifted -ne $true) { throw 'Missing verified startup return' }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private executable translation completed and the startup return fixture passed.'
+
+      - name: Save exact translated sources to a private release cache
+        if: success() && env.AOE_LIFT_CACHE_HIT != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+        run: |
+          $build = Join-Path (Resolve-Path '.third_party/battle-realms-recomp') 'build/recomp'
+          New-Item -ItemType Directory -Force -Path 'private-lift-cache/src', 'private-lift-cache/reports' | Out-Null
+          Copy-Item -Path (Join-Path $build 'src/*') -Destination 'private-lift-cache/src' -Recurse -Force
+          Copy-Item -LiteralPath (Join-Path $build 'reports/blockers.json') -Destination 'private-lift-cache/reports/blockers.json' -Force
+          Push-Location 'private-lift-cache'
+          Compress-Archive -Path 'src', 'reports' -DestinationPath (Join-Path $env:GITHUB_WORKSPACE 'aoe2-lift-cache.zip') -Force
+          Pop-Location
+          gh release create $env:AOE_LIFT_CACHE_TAG 'aoe2-lift-cache.zip' `
+            --repo shietgrupe-cpu13/AoE2HDFiles --target main --draft --prerelease `
+            --title 'Private AoE2 translation cache' `
+            --notes 'Exact input/toolchain keyed generated sources. Private Actions cache only.' *> restricted-diagnostics/lift-cache-upload.log
+          $upload = $LASTEXITCODE
+          Remove-Item Env:GH_TOKEN
+          if ($upload -eq 0) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Generated sources saved to the private exact-input cache.'
+          } else {
+            Write-Warning 'Could not save the private translation cache; continuing with this build.'
+          }
+
+      - name: Prepare the pinned Eendor Android shell for AoK HD
+        shell: pwsh
+        run: |
+          $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath '.private/gamefiles/AoK HD.exe').Hash.ToLowerInvariant()
+          python .private/ci/prepare_eendor_aoe2_app.py `
+            --eendor-root '.third_party/battle-realms-recomp' `
+            --exe 'AoK HD.exe' `
+            --exe-sha256 $exeHash *> restricted-diagnostics/app-adaptation.log
+          if ($LASTEXITCODE -ne 0) { throw 'Android app adaptation failed; private diagnostic bundle will be retained' }
+
+      - name: Stage verified game-independent ARM64 runtime objects
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+        run: |
+          gh release download runtime-c803098 --repo shietgrupe-cpu13/AoE2HDFiles --pattern runtime-c803098.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Missing pinned runtime bundle' }
+          Remove-Item Env:GH_TOKEN
+          python -B .private/ci/reuse_objects.py *> restricted-diagnostics/reuse-objects.log
+          if ($LASTEXITCODE -ne 0) { throw 'Independent runtime object staging failed' }
+
+      - name: Build the pinned Eendor runtime and full ARM64 archive
+        shell: pwsh
+        working-directory: .third_party/battle-realms-recomp
+        run: |
+          $ndk = Join-Path $env:ANDROID_HOME 'ndk/28.2.13676358'
+          if (-not (Test-Path -LiteralPath (Join-Path $ndk 'toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe'))) {
+            throw "Android NDK 28.2.13676358 was not installed at $ndk"
+          }
+          & '.\recomp\build_recomp.ps1' `
+            -Ndk $ndk `
+            -Src 'build/recomp/src' `
+            -Obj 'build/recomp/obj' `
+            -Lib 'build/recomp/librecomp.a' `
+            -Jobs 2 `
+            -Opt '-O2' `
+            -GameExe '../../.private/gamefiles/AoK HD.exe' `
+            -WithoutCampaign `
+            -Modules @() *> ../../restricted-diagnostics/native-build.log
+          if ($LASTEXITCODE -ne 0) { throw 'Eendor Android ARM64 archive build failed; private diagnostic bundle will be retained' }
+
+      - name: Verify archive and write exact-build report
+        shell: pwsh
+        working-directory: .third_party/battle-realms-recomp
+        run: |
+          foreach ($header in 'recomp_functions.h','recomp_imports.h') {
+            if (!(Test-Path "build/recomp/src/$header")) { throw "Missing generated header $header" }
+          }
+          $lib = Resolve-Path 'build/recomp/librecomp.a'
+          $ar = Join-Path $env:ANDROID_HOME 'ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe'
+          $members = @(& $ar t $lib)
+          if ($LASTEXITCODE -ne 0 -or $members.Count -lt 2) { throw 'ARM64 archive is invalid or empty' }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $lib).Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath '../../.private/gamefiles/AoK HD.exe').Hash.ToLowerInvariant()
+          $report = [ordered]@{
+            schema = 'aoe2hd-eendor-arm64-archive-v1'
+            source_sha = '${{ github.sha }}'
+            eendor_revision = '3d29e9e4b8ff71adba49af738d8b5a2b541e65a4'
+            executable_sha256 = $exeHash
+            ndk = '28.2.13676358'
+            optimization = '-O2'
+            archive = 'librecomp.a'
+            archive_sha256 = $hash
+            archive_bytes = (Get-Item -LiteralPath $lib).Length
+            object_members = $members.Count
+          }
+          $report | ConvertTo-Json | Set-Content -LiteralPath 'build/recomp/archive-report.json' -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'ARM64 archive validated for Android packaging.'
+
+      - name: Restore Gradle dependency and wrapper downloads
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: gradle-win-jdk17-brr3d29e9e-${{ hashFiles('.third_party/battle-realms-recomp/recompapp/*.gradle*', '.third_party/battle-realms-recomp/recompapp/gradle/wrapper/gradle-wrapper.properties') }}
+
+      - name: Build private AoK first-boot ARM64 APK
+        shell: pwsh
+        working-directory: .third_party/battle-realms-recomp/recompapp
+        run: |
+          & '.\gradlew.bat' --no-daemon --max-workers=2 `
+            '-PrecompLib=../build/recomp/librecomp.a' `
+            '-PbundleGameData=false' `
+            '-PuiEdition=launcher-hud' `
+            -x stageGuestAssets `
+            -x stageRecompGraphics `
+            assembleDebug *> ../../restricted-diagnostics/gradle.log
+          if ($LASTEXITCODE -ne 0) { throw 'Android packaging failed; private diagnostic bundle will be retained' }
+          $apks = @(Get-ChildItem -LiteralPath 'build/outputs/apk/debug' -Filter '*.apk' -File)
+          if ($apks.Count -ne 1) { throw "Expected one debug APK, found $($apks.Count)" }
+          $apk = $apks[0].FullName
+          if ((Get-Item -LiteralPath $apk).Length -lt 1024) { throw 'APK output is missing or empty' }
+          $metadataPath = Join-Path (Split-Path -Parent $apk) 'output-metadata.json'
+          if (-not (Test-Path -LiteralPath $metadataPath)) { throw 'Gradle APK metadata is missing' }
+          $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+          if ($metadata.applicationId -ne 'org.aoe2hd.recomp') { throw 'Unexpected Android package ID' }
+          python -c 'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); assert "lib/arm64-v8a/librecompjni.so" in z.namelist(), "ARM64 native runtime missing from APK"' $apk
+          if ($LASTEXITCODE -ne 0) { throw 'APK does not contain the ARM64 native runtime' }
+          $apkHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $apk).Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $env:GITHUB_WORKSPACE '.private/gamefiles/AoK HD.exe')).Hash.ToLowerInvariant()
+          $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath '../build/recomp/librecomp.a').Hash.ToLowerInvariant()
+          $report = [ordered]@{
+            schema = 'aoe2hd-device-bootstrap-v1'
+            source_sha = '${{ github.sha }}'
+            package_name = $metadata.applicationId
+            eendor_revision = '3d29e9e4b8ff71adba49af738d8b5a2b541e65a4'
+            executable_sha256 = $exeHash
+            arm64_archive_sha256 = $archiveHash
+            apk_file = [IO.Path]::GetFileName($apk)
+            apk_sha256 = $apkHash
+            game_data = 'selected on device via folder picker; accessed in place with All files access, never copied into app storage'
+          }
+          $reportPath = Join-Path (Split-Path -Parent $apk) 'aokhd-firstboot-report.json'
+          $report | ConvertTo-Json | Set-Content -LiteralPath $reportPath -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "`nAPK integrity report and digest stored only in the private release."
+
+      - name: Publish private APK as a draft release asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+        run: |
+          $apkDir = '.third_party/battle-realms-recomp/recompapp/build/outputs/apk/debug'
+          $apks = @(Get-ChildItem -LiteralPath $apkDir -Filter '*.apk' -File)
+          if ($apks.Count -ne 1) { throw 'Expected exactly one APK to publish' }
+          $report = Join-Path $apkDir 'aokhd-firstboot-report.json'
+          if (-not (Test-Path -LiteralPath $report)) { throw 'First-boot integrity report is missing' }
+          $tag = 'aokhd-firstboot-${{ github.run_id }}'
+          $blockers = '.third_party/battle-realms-recomp/build/recomp/reports/blockers.json'
+          gh release create $tag $apks[0].FullName $report $blockers `
+            --repo shietgrupe-cpu13/AoE2HDFiles `
+            --target main `
+            --draft `
+            --prerelease `
+            --title "AoE II HD first-boot APK (run ${{ github.run_number }})" `
+            --notes 'Private device-validation build. Contains generated ARM64 recompilation code, no game data. Verify the accompanying report and APK SHA-256 before installation.' *> restricted-diagnostics/private-release-upload.log
+          if ($LASTEXITCODE -ne 0) { throw 'Private draft release upload failed' }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "`nPrivate validation package stored as draft release $tag."
+
+      - name: Preserve restricted failure diagnostics in the private repository
+        if: failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+        run: |
+          $files = @(Get-ChildItem -LiteralPath 'restricted-diagnostics' -File -ErrorAction SilentlyContinue)
+          if ($files.Count -eq 0) { exit 0 }
+          Compress-Archive -Path 'restricted-diagnostics/*' -DestinationPath 'aoe2-private-diagnostics.zip' -Force
+          $tag = 'aokhd-ci-diagnostics-${{ github.run_id }}'
+          gh release create $tag 'aoe2-private-diagnostics.zip' `
+            --repo shietgrupe-cpu13/AoE2HDFiles --target main --draft --prerelease `
+            --title 'Private AoE2 CI diagnostics' `
+            --notes 'Restricted translation and compilation logs. Not for public distribution.'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retain restricted diagnostics in the private repository' }

@@ -3,9 +3,9 @@ name: Public runtime, GLES and translation fixtures
 on:
   push:
     branches: [main]
-    paths-ignore: ['**/*.md']
+    paths: ['CMakeLists.txt', 'include/**', 'src/**', 'tests/**', 'tools/**']
   pull_request:
-    paths-ignore: ['**/*.md']
+    paths: ['CMakeLists.txt', 'include/**', 'src/**', 'tests/**', 'tools/**']
   workflow_dispatch:
 
 permissions:
