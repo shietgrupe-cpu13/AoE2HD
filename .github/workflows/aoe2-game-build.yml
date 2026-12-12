@@ -293,7 +293,7 @@ jobs:
             '-PuiEdition=launcher-hud' `
             -x stageGuestAssets `
             -x stageRecompGraphics `
-            assembleDebug *> ../../restricted-diagnostics/gradle.log
+            assembleDebug *> ../../../restricted-diagnostics/gradle.log
           if ($LASTEXITCODE -ne 0) { throw 'Android packaging failed; private diagnostic bundle will be retained' }
           $apks = @(Get-ChildItem -LiteralPath 'build/outputs/apk/debug' -Filter '*.apk' -File)
           if ($apks.Count -ne 1) { throw "Expected one debug APK, found $($apks.Count)" }
