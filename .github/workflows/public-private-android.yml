@@ -1,0 +1,21 @@
+name: AoE II HD ARM64 build (public runner, private inputs)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'tools/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/public-private-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  private-input-build:
+    uses: shietgrupe-cpu13/AoE2HDFiles/.github/workflows/private-android-archive.yml@main
+    secrets:
+      AOE2_PRIVATE_REPO_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
