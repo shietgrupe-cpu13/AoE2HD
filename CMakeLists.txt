@@ -42,7 +42,35 @@ if(UNIX)
 endif()
 
 include(CTest)
+option(ENABLE_RUNTIME_FIXTURES "Use pinned runtime and Mesa on the host" OFF)
+if(ANDROID)
+    add_custom_target(export_core
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/export"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:guest_address_space> $<TARGET_FILE:recomp_graphics>
+            $<TARGET_FILE:mojoshader> "${CMAKE_BINARY_DIR}/export/"
+        DEPENDS guest_address_space recomp_graphics mojoshader)
+endif()
 if(BUILD_TESTING)
+    if(ENABLE_RUNTIME_FIXTURES)
+        set(runtime "${CMAKE_CURRENT_SOURCE_DIR}/upstream/recomp/runtime")
+        # The decoder only needs an opaque window type on the host.
+        file(WRITE "${CMAKE_BINARY_DIR}/host/android/native_window.h"
+             "typedef struct ANativeWindow ANativeWindow;\n")
+        add_executable(texture_upload_test tests/texture_upload_test.c
+            src/graphics/texture_upload.c "${runtime}/d3d9_formats.c")
+        target_link_libraries(texture_upload_test PRIVATE EGL GLESv2)
+        add_executable(win32_extra_test tests/win32_extra_test.c src/recomp/win32_extra.c)
+        foreach(fixture IN ITEMS texture_upload_test win32_extra_test)
+            target_include_directories(${fixture} PRIVATE include "${runtime}" "${CMAKE_BINARY_DIR}/host")
+            target_compile_options(${fixture} PRIVATE -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all)
+            target_link_options(${fixture} PRIVATE -fsanitize=undefined)
+            add_test(NAME ${fixture} COMMAND ${fixture})
+        endforeach()
+        set_tests_properties(texture_upload_test PROPERTIES ENVIRONMENT
+            "EGL_PLATFORM=surfaceless;LIBGL_ALWAYS_SOFTWARE=1")
+        set_tests_properties(win32_extra_test PROPERTIES ENVIRONMENT "TZ=Asia/Shanghai")
+    endif()
     add_executable(yv12_fixture_test tests/yv12_fixture_test.cpp)
     target_link_libraries(yv12_fixture_test PRIVATE recomp_graphics)
     add_test(NAME yv12_fixture COMMAND yv12_fixture_test)

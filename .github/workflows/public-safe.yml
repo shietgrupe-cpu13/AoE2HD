@@ -1,4 +1,4 @@
-name: Public-safe graphics fixtures
+name: Public runtime, GLES and translation fixtures
 
 on:
   push:
@@ -12,30 +12,36 @@ permissions:
   contents: read
 
 jobs:
-  yv12-fixture:
+  host-runtime:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Check out public-safe sources
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: eendor/battle-realms-recomp
+          ref: 3d29e9e4b8ff71adba49af738d8b5a2b541e65a4
+          path: upstream
+          persist-credentials: false
       - name: Configure compiler cache
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ccache
+          sudo apt-get install -y -qq ccache libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0
           echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
           echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
           echo "CCACHE_MAXSIZE=300M" >> "$GITHUB_ENV"
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ~/.cache/ccache
-          key: native-v1-${{ github.job }}-${{ hashFiles('CMakeLists.txt', 'src/**', 'include/**', 'tests/**', '.github/workflows/public-safe.yml') }}
+          key: native-v1-${{ github.job }}-${{ hashFiles('CMakeLists.txt', 'src/**', 'include/**', 'tests/**', 'tools/build_runtime.sh', '.github/workflows/public-safe.yml') }}
           restore-keys: native-v1-${{ github.job }}-
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        run: cmake -S . -B build -G Ninja -DENABLE_RUNTIME_FIXTURES=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build --parallel
-      - name: Run synthetic graphics fixtures
-        run: ctest --test-dir build --output-on-failure
+      - name: Run synthetic graphics and ABI fixtures
+        run: ctest --test-dir build --output-on-failure --no-tests=error -V
 
       - run: ccache --show-stats
 
@@ -76,7 +82,7 @@ jobs:
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ~/.cache/ccache
-          key: native-v1-${{ github.job }}-${{ hashFiles('CMakeLists.txt', 'src/**', 'include/**', 'tests/**', '.github/workflows/public-safe.yml') }}
+          key: native-v1-${{ github.job }}-${{ hashFiles('CMakeLists.txt', 'src/**', 'include/**', 'tests/**', 'tools/build_runtime.sh', '.github/workflows/public-safe.yml') }}
           restore-keys: native-v1-${{ github.job }}-
       - name: Configure arm64-v8a with the NDK toolchain
         run: >-
@@ -84,38 +90,22 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake"
           -DANDROID_ABI=arm64-v8a
-          -DANDROID_PLATFORM=android-28
+          -DANDROID_PLATFORM=android-24
           -DBUILD_TESTING=OFF
       - name: Compile the memory runtime and GLES 3 shader translator for Android ARM64
-        run: cmake --build build/android-arm64 --target guest_address_space recomp_graphics --parallel 3
+        run: cmake --build build/android-arm64 --target export_core --parallel 3
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: eendor/battle-realms-recomp
           ref: 3d29e9e4b8ff71adba49af738d8b5a2b541e65a4
           path: upstream
           persist-credentials: false
-      - name: Compile independent runtime objects for API 24
-        run: |
-          set -eu
-          clang="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
-          mkdir bundle
-          for unit in android_perfhint com gles_queue hardware_input recomp_diag recomp_profile win32_archive x86_flags; do
-            ccache "$clang" --target=aarch64-linux-android24 -O2 -fno-strict-aliasing -fwrapv \
-              -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable \
-              -ffunction-sections -fdata-sections -Iupstream/recomp/runtime \
-              -c "upstream/recomp/runtime/$unit.c" -o "bundle/$unit.o"
-            readelf -h "bundle/$unit.o" | grep AArch64
-          done
-          ccache --show-stats
-          cp upstream/LICENSE bundle/LICENSE
-          cd bundle
-          echo "$GITHUB_SHA" > REVISION
-          sha256sum *.o LICENSE REVISION > SHA256SUMS
-          sha256sum -c SHA256SUMS
+      - name: Build and audit ARM64 archive and packaged GLES objects
+        run: bash tools/build_runtime.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           name: runtime-arm64-api24
           path: bundle/
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
