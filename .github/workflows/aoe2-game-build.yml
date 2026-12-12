@@ -99,14 +99,14 @@ jobs:
           accept-android-sdk-licenses: true
           packages: ndk;28.2.13676358
 
-      - name: Load verified public decoder
+      - name: Load verified public decoder beside the private lift driver
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: shietgrupe-cpu13/AoE2HD
           ref: d684bfcc1e6f9c805ba7fc974e360edb2271b415
           sparse-checkout: tools/near_return.py
           sparse-checkout-cone-mode: false
-          path: .public-core
+          path: .private/.public-core
           persist-credentials: false
 
       - name: Compute exact private translation cache identity
@@ -116,7 +116,7 @@ jobs:
             '.private/gamefiles/AoK HD.exe',
             '.private/recomp-input/AoK-HD-brr-export.json',
             '.private/ci/batch_lift.py',
-            '.public-core/tools/near_return.py'
+            '.private/.public-core/tools/near_return.py'
           ) + @(Get-ChildItem -LiteralPath '.third_party/battle-realms-recomp/recomp' -Recurse -Filter '*.py' -File | Sort-Object FullName | ForEach-Object FullName)
           $hashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
           $identity = @('eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
