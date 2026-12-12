@@ -44,6 +44,7 @@ jobs:
             gamefiles/AoK HD.exe
             ci/prepare_eendor_aoe2_app.py
             ci/test_eendor_aoe2_injection.py
+            ci/audit_eendor_imports.py
             ci/batch_lift.py
             ci/reuse_objects.py
             ci/verify_aoe2_private_inputs.py
@@ -229,6 +230,16 @@ jobs:
             --exe-sha256 $exeHash *> restricted-diagnostics/app-adaptation.log
           if ($LASTEXITCODE -ne 0) { throw 'Android app adaptation failed; private diagnostic bundle will be retained' }
 
+      - name: Audit the complete imported API surface
+        shell: pwsh
+        run: |
+          python -B .private/ci/audit_eendor_imports.py `
+            --imports '.private/recomp-input/AoK-HD-brr-export.json' `
+            --runtime '.third_party/battle-realms-recomp/recomp/runtime' `
+            --out 'restricted-diagnostics/import-audit.json' *> restricted-diagnostics/import-audit.log
+          if ($LASTEXITCODE -ne 0) { throw 'Private import coverage audit failed; restricted diagnostics will be retained' }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private imported API coverage audit completed; detailed results are retained with the private build.'
+
       - name: Stage verified game-independent ARM64 runtime objects
         shell: pwsh
         env:
@@ -374,9 +385,11 @@ jobs:
           if ($apks.Count -ne 1) { throw 'Expected exactly one APK to publish' }
           $report = Join-Path $apkDir 'aokhd-firstboot-report.json'
           if (-not (Test-Path -LiteralPath $report)) { throw 'First-boot integrity report is missing' }
+          $importAudit = 'restricted-diagnostics/import-audit.json'
+          if (-not (Test-Path -LiteralPath $importAudit)) { throw 'Private import coverage report is missing' }
           $tag = 'aokhd-firstboot-${{ github.run_id }}'
           $blockers = '.third_party/battle-realms-recomp/build/recomp/reports/blockers.json'
-          gh release create $tag $apks[0].FullName $report $blockers `
+          gh release create $tag $apks[0].FullName $report $blockers $importAudit `
             --repo shietgrupe-cpu13/AoE2HDFiles `
             --target main `
             --draft `
