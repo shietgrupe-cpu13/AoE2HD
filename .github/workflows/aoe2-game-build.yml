@@ -45,6 +45,7 @@ jobs:
             ci/prepare_eendor_aoe2_app.py
             ci/test_eendor_aoe2_injection.py
             ci/test_eendor_opcode_batch.py
+            ci/test_import_audit.py
             ci/audit_eendor_imports.py
             ci/batch_lift.py
             ci/reuse_objects.py
@@ -131,6 +132,8 @@ jobs:
             --eendor-recomp '.third_party/battle-realms-recomp/recomp' `
             --public-tools '.private/.public-core/tools'
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic Eendor opcode fixtures failed' }
+          python -B .private/ci/test_import_audit.py
+          if ($LASTEXITCODE -ne 0) { throw 'Private import audit fixtures failed' }
 
       - name: Compute exact private translation cache identity
         shell: pwsh
@@ -143,7 +146,7 @@ jobs:
             '.private/.public-core/tools/eendor_opcode_batch.py'
           ) + @(Get-ChildItem -LiteralPath '.third_party/battle-realms-recomp/recomp' -Recurse -Filter '*.py' -File | Sort-Object FullName | ForEach-Object FullName)
           $hashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
-          $identity = @('eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
+          $identity = @('translation-cache-schema=2', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
           $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join "`n"))
           $cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
           New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
@@ -174,6 +177,7 @@ jobs:
             Copy-Item -Path 'private-lift-cache/unpacked/src/*' -Destination (Join-Path $build 'src') -Recurse -Force
             New-Item -ItemType Directory -Force -Path (Join-Path $build 'reports') | Out-Null
             Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/blockers.json' -Destination (Join-Path $build 'reports/blockers.json') -Force
+            Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/lift-report.json' -Destination (Join-Path $build 'reports/lift-report.json') -Force
             'AOE_LIFT_CACHE_HIT=true' >> $env:GITHUB_ENV
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact translation output restored from the private cache.'
           } elseif ($cacheStatus -eq 'MISS') {
@@ -218,6 +222,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'private-lift-cache/src', 'private-lift-cache/reports' | Out-Null
           Copy-Item -Path (Join-Path $build 'src/*') -Destination 'private-lift-cache/src' -Recurse -Force
           Copy-Item -LiteralPath (Join-Path $build 'reports/blockers.json') -Destination 'private-lift-cache/reports/blockers.json' -Force
+          Copy-Item -LiteralPath (Join-Path $build 'reports/lift-report.json') -Destination 'private-lift-cache/reports/lift-report.json' -Force
           Push-Location 'private-lift-cache'
           Compress-Archive -Path 'src', 'reports' -DestinationPath (Join-Path $env:GITHUB_WORKSPACE 'aoe2-lift-cache.zip') -Force
           Pop-Location
@@ -246,6 +251,7 @@ jobs:
         run: |
           python -B .private/ci/audit_eendor_imports.py `
             --imports '.private/recomp-input/AoK-HD-brr-export.json' `
+            --usage-report '.third_party/battle-realms-recomp/build/recomp/reports/lift-report.json' `
             --runtime '.third_party/battle-realms-recomp/recomp/runtime' `
             --out 'restricted-diagnostics/import-audit.json' *> restricted-diagnostics/import-audit.log
           if ($LASTEXITCODE -ne 0) { throw 'Private import coverage audit failed; restricted diagnostics will be retained' }
@@ -314,6 +320,9 @@ jobs:
           $report | ConvertTo-Json | Set-Content -LiteralPath 'build/recomp/archive-report.json' -Encoding utf8
           $blockers = Get-Content -Raw -LiteralPath 'build/recomp/reports/blockers.json' | ConvertFrom-Json -AsHashtable
           $buildTime = Get-Content -Raw -LiteralPath 'build/recomp/arm64-time.json' | ConvertFrom-Json -AsHashtable
+          if ($null -eq $blockers.translation_seconds -or $null -eq $blockers.peak_working_set_bytes) {
+            throw 'Translation time or peak working-set measurement is missing'
+          }
           $performance = [ordered]@{
             schema = 'aoe2hd-private-build-performance-v1'
             source_sha = '${{ github.sha }}'
@@ -408,7 +417,7 @@ jobs:
           $performancePath = Join-Path $env:GITHUB_WORKSPACE 'restricted-diagnostics/performance.json'
           $performance = Get-Content -Raw -LiteralPath $performancePath | ConvertFrom-Json -AsHashtable
           $performance.apk_packaging_seconds = [Math]::Round($packageClock.Elapsed.TotalSeconds, 3)
-          $performance.translation_cache_hit = ('${{ env.AOE_LIFT_CACHE_HIT }}' -eq 'true')
+          $performance.translation_cache_hit = ($env:AOE_LIFT_CACHE_HIT -eq 'true')
           $performance | ConvertTo-Json | Set-Content -LiteralPath $performancePath -Encoding utf8
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "`nAPK integrity report and digest stored only in the private release."
 
@@ -424,11 +433,13 @@ jobs:
           if (-not (Test-Path -LiteralPath $report)) { throw 'First-boot integrity report is missing' }
           $importAudit = 'restricted-diagnostics/import-audit.json'
           if (-not (Test-Path -LiteralPath $importAudit)) { throw 'Private import coverage report is missing' }
+          $liftReport = '.third_party/battle-realms-recomp/build/recomp/reports/lift-report.json'
+          if (-not (Test-Path -LiteralPath $liftReport)) { throw 'Private import-use report is missing' }
           $tag = 'aokhd-firstboot-${{ github.run_id }}'
           $blockers = '.third_party/battle-realms-recomp/build/recomp/reports/blockers.json'
           $performance = 'restricted-diagnostics/performance.json'
           if (-not (Test-Path -LiteralPath $performance)) { throw 'Private performance report is missing' }
-          gh release create $tag $apks[0].FullName $report $blockers $importAudit $performance `
+          gh release create $tag $apks[0].FullName $report $blockers $liftReport $importAudit $performance `
             --repo shietgrupe-cpu13/AoE2HDFiles `
             --target main `
             --draft `
