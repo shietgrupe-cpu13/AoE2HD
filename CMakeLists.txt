@@ -39,6 +39,10 @@ if(UNIX)
     add_library(guest_address_space STATIC src/recomp/guest_address_space.c)
     target_include_directories(guest_address_space PUBLIC include)
     target_compile_features(guest_address_space PUBLIC c_std_11)
+
+    add_library(lan_discovery STATIC src/network/lan_discovery.cpp)
+    target_include_directories(lan_discovery PUBLIC include)
+    target_compile_features(lan_discovery PUBLIC cxx_std_17)
 endif()
 
 include(CTest)
@@ -47,9 +51,9 @@ if(ANDROID)
     add_custom_target(export_core
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/export"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_FILE:guest_address_space> $<TARGET_FILE:recomp_graphics>
+            $<TARGET_FILE:guest_address_space> $<TARGET_FILE:lan_discovery> $<TARGET_FILE:recomp_graphics>
             $<TARGET_FILE:mojoshader> "${CMAKE_BINARY_DIR}/export/"
-        DEPENDS guest_address_space recomp_graphics mojoshader)
+        DEPENDS guest_address_space lan_discovery recomp_graphics mojoshader)
 endif()
 if(BUILD_TESTING)
     if(ENABLE_RUNTIME_FIXTURES)
@@ -78,6 +82,13 @@ if(BUILD_TESTING)
     add_executable(shader_translation_fixture_test tests/shader_translation_fixture_test.cpp)
     target_link_libraries(shader_translation_fixture_test PRIVATE recomp_graphics)
     add_test(NAME shader_translation_fixture COMMAND shader_translation_fixture_test)
+
+    if(UNIX)
+        add_executable(lan_discovery_test tests/lan_discovery_test.cpp)
+        target_link_libraries(lan_discovery_test PRIVATE lan_discovery)
+        target_compile_options(lan_discovery_test PRIVATE -UNDEBUG)
+        add_test(NAME lan_discovery_codec COMMAND lan_discovery_test)
+    endif()
 
     add_executable(guest_memory_fixture_test tests/guest_memory_fixture_test.c)
     target_include_directories(guest_memory_fixture_test PRIVATE include)
