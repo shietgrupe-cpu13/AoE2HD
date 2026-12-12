@@ -43,7 +43,7 @@ jobs:
             recomp-input/AoK-HD-brr-export.json
             gamefiles/AoK HD.exe
             ci/prepare_eendor_aoe2_app.py
-            ci/test_steam_launch_compat.py
+            ci/test_eendor_aoe2_injection.py
             ci/batch_lift.py
             ci/reuse_objects.py
             ci/verify_aoe2_private_inputs.py
@@ -86,11 +86,11 @@ jobs:
         with:
           python-version: '3.12.8'
 
-      - name: Verify headless Steam launch compatibility contract
+      - name: Verify headless AoE runtime adapter injection
         shell: pwsh
         env:
           AOE2_TEST_TMPDIR: ${{ runner.temp }}
-        run: python -B .private/ci/test_steam_launch_compat.py
+        run: python -B .private/ci/test_eendor_aoe2_injection.py
 
       - name: Install pinned lift dependencies
         shell: pwsh
@@ -112,8 +112,11 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: shietgrupe-cpu13/AoE2HD
-          ref: fe1bef4c1c3c287d05cd6086310c2213205d5f31
-          sparse-checkout: tools/near_return.py
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            tools/near_return.py
+            include/aoe2hd/graphics/d3dx9_math.h
+            src/graphics/d3dx9_math.c
           sparse-checkout-cone-mode: false
           path: .private/.public-core
           persist-credentials: false
@@ -221,6 +224,7 @@ jobs:
           $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath '.private/gamefiles/AoK HD.exe').Hash.ToLowerInvariant()
           python .private/ci/prepare_eendor_aoe2_app.py `
             --eendor-root '.third_party/battle-realms-recomp' `
+            --public-core '.private/.public-core' `
             --exe 'AoK HD.exe' `
             --exe-sha256 $exeHash *> restricted-diagnostics/app-adaptation.log
           if ($LASTEXITCODE -ne 0) { throw 'Android app adaptation failed; private diagnostic bundle will be retained' }

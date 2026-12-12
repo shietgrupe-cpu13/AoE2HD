@@ -29,10 +29,12 @@ FetchContent_MakeAvailable(mojoshader)
 add_library(recomp_graphics STATIC
     src/graphics/yv12.cpp
     src/graphics/shader_translate.cpp
+    src/graphics/d3dx9_math.c
 )
 target_include_directories(recomp_graphics PUBLIC include)
 target_include_directories(recomp_graphics PRIVATE ${mojoshader_SOURCE_DIR})
 target_compile_features(recomp_graphics PUBLIC cxx_std_17)
+target_compile_features(recomp_graphics PRIVATE c_std_11)
 target_link_libraries(recomp_graphics PRIVATE mojoshader)
 
 if(UNIX)
@@ -82,6 +84,12 @@ if(BUILD_TESTING)
     add_executable(shader_translation_fixture_test tests/shader_translation_fixture_test.cpp)
     target_link_libraries(shader_translation_fixture_test PRIVATE recomp_graphics)
     add_test(NAME shader_translation_fixture COMMAND shader_translation_fixture_test)
+
+    add_executable(d3dx9_math_fixture_test tests/d3dx9_math_fixture_test.c)
+    target_link_libraries(d3dx9_math_fixture_test PRIVATE recomp_graphics)
+    target_compile_features(d3dx9_math_fixture_test PRIVATE c_std_11)
+    target_compile_options(d3dx9_math_fixture_test PRIVATE -UNDEBUG)
+    add_test(NAME d3dx9_math_fixture COMMAND d3dx9_math_fixture_test)
 
     if(UNIX)
         add_executable(lan_discovery_test tests/lan_discovery_test.cpp)
