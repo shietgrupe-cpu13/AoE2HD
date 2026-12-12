@@ -223,13 +223,16 @@ def _op_vpcmpeqw(self, insn, ops):
 def _op_vpmovmskb(self, insn, ops):
     if len(ops) != 2:
         raise Unsupported("vpmovmskb operand form")
+    dst = self.operand(insn, ops[0])
+    if dst.kind != "reg" or dst.size != 4:
+        raise Unsupported("vpmovmskb destination form")
     src = _ymm_index(self, insn, ops[1])
     mask = self.tmp()
     lines = [f"uint32_t {mask} = 0u;"]
     for lane in range(16):
         lines.append(f"if (cpu->xmm[{src}].u8[{lane}] & 0x80u) {mask} |= (1u << {lane});")
         lines.append(f"if (cpu->ymm_hi[{src}].u8[{lane}] & 0x80u) {mask} |= (1u << {lane + 16});")
-    lines.append(f"cpu->eax = {mask};")
+    lines.extend(self.assign(dst, mask))
     return lines
 
 
