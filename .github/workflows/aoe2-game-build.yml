@@ -2,7 +2,9 @@ name: AoE II HD ARM64 Android build (public runner, private inputs)
 
 on:
   push:
-    branches: [main]
+    # Build a private device-test APK for source regressions on any pushed
+    # branch. Pull requests remain on the public-safe synthetic workflow.
+    branches: ['**']
     paths:
       - 'src/**'
       - 'include/**'
