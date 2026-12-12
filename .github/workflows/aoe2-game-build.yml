@@ -139,8 +139,11 @@ jobs:
           GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
-          gh release download $env:AOE_LIFT_CACHE_TAG --repo shietgrupe-cpu13/AoE2HDFiles --pattern aoe2-lift-cache.zip --dir private-lift-cache 2>$null
+          $previousPreference = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & gh release download $env:AOE_LIFT_CACHE_TAG --repo shietgrupe-cpu13/AoE2HDFiles --pattern aoe2-lift-cache.zip --dir private-lift-cache *> restricted-diagnostics/lift-cache-download.log
           $download = $LASTEXITCODE
+          $ErrorActionPreference = $previousPreference
           Remove-Item Env:GH_TOKEN
           if ($download -eq 0) {
             Expand-Archive -LiteralPath 'private-lift-cache/aoe2-lift-cache.zip' -DestinationPath 'private-lift-cache/unpacked' -Force
