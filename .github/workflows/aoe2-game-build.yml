@@ -77,7 +77,8 @@ jobs:
         run: |
           Push-Location .private
           git lfs install --local
-          git lfs pull --include="gamefiles/AoK HD.exe,gamefiles/steam_api.dll"
+          git lfs pull --include="gamefiles/AoK HD.exe,gamefiles/steam_api.dll,gamefiles/steam_appid.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Private LFS input download failed' }
           $exe = Get-Item -LiteralPath 'gamefiles/AoK HD.exe'
           if ($exe.Length -lt 1024 -or [IO.File]::ReadAllBytes($exe.FullName)[0] -ne 0x4d) {
             throw 'Private executable is missing or invalid'
