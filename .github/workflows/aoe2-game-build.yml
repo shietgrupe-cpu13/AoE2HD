@@ -47,6 +47,8 @@ jobs:
             gamefiles/steam_appid.txt
             ci/prepare_eendor_aoe2_app.py
             ci/test_prepare_eendor_aoe2_app.py
+            ci/audit_guest_import_collisions.py
+            ci/test_guest_import_collision_audit.py
             ci/batch_lift.py
             ci/test_eendor_opcode_batch.py
             ci/test_translation_regions.py
@@ -89,6 +91,8 @@ jobs:
           $env:AOE2_TEST_TMPDIR = Join-Path $env:RUNNER_TEMP 'aoe2-private-adapter-tests'
           python -B .private/ci/test_prepare_eendor_aoe2_app.py
           if ($LASTEXITCODE -ne 0) { throw 'Private runtime adapter fixtures failed' }
+          python -B .private/ci/test_guest_import_collision_audit.py
+          if ($LASTEXITCODE -ne 0) { throw 'Guest import collision audit fixtures failed' }
 
       - name: Fetch authorized executable and Goldberg module from private LFS
         shell: pwsh
@@ -539,6 +543,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
         run: |
+          $collisionAudit = '.third_party/battle-realms-recomp/build/recomp/reports/guest-import-collisions.json'
+          if (Test-Path -LiteralPath $collisionAudit -PathType Leaf) {
+            Copy-Item -LiteralPath $collisionAudit -Destination 'restricted-diagnostics/guest-import-collisions.json' -Force
+          }
           $files = @(Get-ChildItem -LiteralPath 'restricted-diagnostics' -File -ErrorAction SilentlyContinue)
           if ($files.Count -eq 0) { exit 0 }
           Compress-Archive -Path 'restricted-diagnostics/*' -DestinationPath 'aoe2-private-diagnostics.zip' -Force
