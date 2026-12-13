@@ -42,6 +42,7 @@ jobs:
             gamefiles/AoK HD.exe
             ci/prepare_eendor_aoe2_app.py
             ci/batch_lift.py
+            ci/test_eendor_opcode_batch.py
             ci/reuse_objects.py
             ci/verify_aoe2_private_inputs.py
             ci/android/AoEGameFolderImporter.java
@@ -87,6 +88,32 @@ jobs:
         shell: pwsh
         run: python -m pip install pefile==2023.2.7 capstone==5.0.6
 
+      - name: Load pinned public decoder beside the private lift driver
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: shietgrupe-cpu13/AoE2HD
+          ref: bb96a6a036a4f57fb52d49c8ae095590ad9b381e
+          sparse-checkout: |
+            tools/near_return.py
+            tools/eendor_opcode_batch.py
+          sparse-checkout-cone-mode: false
+          path: .private/.public-core
+          persist-credentials: false
+
+      - name: Validate the pinned public decoder extension
+        shell: pwsh
+        run: |
+          $decoder = '.private/.public-core/tools'
+          foreach ($name in @('near_return.py', 'eendor_opcode_batch.py')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $decoder $name) -PathType Leaf)) {
+              throw "Pinned public decoder checkout is missing $name"
+            }
+          }
+          python -B .private/ci/test_eendor_opcode_batch.py `
+            --eendor-recomp '.third_party/battle-realms-recomp/recomp' `
+            --public-tools $decoder
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Eendor decoder fixture failed' }
+
       - name: Set up JDK for Android SDK and Gradle
         uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
@@ -99,16 +126,6 @@ jobs:
           accept-android-sdk-licenses: true
           packages: ndk;28.2.13676358
 
-      - name: Load verified public decoder beside the private lift driver
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: shietgrupe-cpu13/AoE2HD
-          ref: fe1bef4c1c3c287d05cd6086310c2213205d5f31
-          sparse-checkout: tools/near_return.py
-          sparse-checkout-cone-mode: false
-          path: .private/.public-core
-          persist-credentials: false
-
       - name: Compute exact private translation cache identity
         shell: pwsh
         run: |
@@ -116,10 +133,11 @@ jobs:
             '.private/gamefiles/AoK HD.exe',
             '.private/recomp-input/AoK-HD-brr-export.json',
             '.private/ci/batch_lift.py',
-            '.private/.public-core/tools/near_return.py'
+            '.private/.public-core/tools/near_return.py',
+            '.private/.public-core/tools/eendor_opcode_batch.py'
           ) + @(Get-ChildItem -LiteralPath '.third_party/battle-realms-recomp/recomp' -Recurse -Filter '*.py' -File | Sort-Object FullName | ForEach-Object FullName)
           $hashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
-          $identity = @('eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
+          $identity = @('public-decoder=bb96a6a036a4f57fb52d49c8ae095590ad9b381e', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
           $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join "`n"))
           $cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
           New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
