@@ -7,9 +7,6 @@ import os
 import shutil
 import subprocess
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -23,28 +20,29 @@ def save_status(path: Path, value: str) -> None:
 
 
 def api_release(tag: str) -> dict | None:
-    token = os.environ.get("GH_TOKEN")
-    if not token:
+    if not os.environ.get("GH_TOKEN"):
         raise RuntimeError
-    url = f"https://api.github.com/repos/{REPO}/releases/tags/{urllib.parse.quote(tag, safe='')}"
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "User-Agent": "AoE2HD-private-cache",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
+    gh = shutil.which("gh")
+    if not gh:
+        raise RuntimeError from None
+    result = subprocess.run(
+        [gh, "release", "view", tag, "--repo", REPO, "--json", "tagName,isDraft,assets"],
+        capture_output=True,
+        check=False,
+        text=True,
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
+    if result.returncode:
+        message = f"{result.stdout}\n{result.stderr}".casefold()
+        if "release not found" in message or "http 404" in message:
             return None
         raise RuntimeError from None
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+    try:
+        release = json.loads(result.stdout)
+    except json.JSONDecodeError:
         raise RuntimeError from None
+    if release.get("tagName") != tag or not isinstance(release.get("assets"), list):
+        raise RuntimeError
+    return release
 
 
 def valid_cache(path: Path, digest: str | None) -> bool:

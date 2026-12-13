@@ -115,6 +115,9 @@ jobs:
           accept-android-sdk-licenses: true
           packages: ndk;28.2.13676358
 
+      - name: Test private translation cache draft-release lookup
+        run: python -B .github/scripts/test_private_lift_cache.py
+
       - name: Load verified public decoder beside the private lift driver
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
