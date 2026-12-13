@@ -201,7 +201,7 @@ jobs:
             '.private/.public-core/tools/eendor_opcode_batch.py'
           ) + @(Get-ChildItem -LiteralPath '.third_party/battle-realms-recomp/recomp' -Recurse -Filter '*.py' -File | Sort-Object FullName | ForEach-Object FullName)
           $hashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
-          $identity = @('translation-cache-schema=6-ida-entrypoints-steam-guest', 'public-decoder=1006792cf13a6914dff3417fc6e60beb7e7f1d92', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'goldberg-guest-module-v1', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
+          $identity = @('translation-cache-schema=7-scheduler-guest-apis', 'public-decoder=1006792cf13a6914dff3417fc6e60beb7e7f1d92', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'goldberg-guest-module-v1', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
           $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join "`n"))
           $cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
           New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
