@@ -454,13 +454,15 @@ jobs:
           if (-not (Test-Path -LiteralPath $report)) { throw 'First-boot integrity report is missing' }
           $importAudit = 'restricted-diagnostics/import-audit.json'
           if (-not (Test-Path -LiteralPath $importAudit)) { throw 'Private import coverage report is missing' }
+          $indirectAudit = 'restricted-diagnostics/indirect-call-audit.json'
+          if (-not (Test-Path -LiteralPath $indirectAudit)) { throw 'Private indirect-call audit report is missing' }
           $liftReport = '.third_party/battle-realms-recomp/build/recomp/reports/lift-report.json'
           if (-not (Test-Path -LiteralPath $liftReport)) { throw 'Private import-use report is missing' }
           $tag = 'aokhd-firstboot-${{ github.run_id }}'
           $blockers = '.third_party/battle-realms-recomp/build/recomp/reports/blockers.json'
           $performance = 'restricted-diagnostics/performance.json'
           if (-not (Test-Path -LiteralPath $performance)) { throw 'Private performance report is missing' }
-          gh release create $tag $apks[0].FullName $report $blockers $liftReport $importAudit $performance `
+          gh release create $tag $apks[0].FullName $report $blockers $liftReport $importAudit $indirectAudit $performance `
             --repo shietgrupe-cpu13/AoE2HDFiles `
             --target main `
             --draft `
