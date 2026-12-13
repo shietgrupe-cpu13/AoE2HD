@@ -345,7 +345,8 @@ jobs:
           python -B .private/ci/verify_dispatch_coverage.py `
             --ida (Join-Path $module 'image.json') `
             --entrypoints (Join-Path $build 'reports/steam_api-entrypoints.json') `
-            --generated $module/src `
+            --generated $moduleDispatch `
+            --emitted-entries (Join-Path $module 'src/emitted_entries.json') `
             --output (Join-Path $build 'reports/steam_api-dispatch-coverage.json') *> restricted-diagnostics/steam-api-dispatch-audit.log
           if ($LASTEXITCODE -ne 0) { throw 'Steam guest module dispatcher coverage failed' }
           Copy-Item -LiteralPath (Join-Path $build 'reports/steam_api-dispatch-coverage.json') -Destination 'restricted-diagnostics/steam_api-dispatch-coverage.json' -Force
