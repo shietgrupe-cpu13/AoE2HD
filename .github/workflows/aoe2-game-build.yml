@@ -517,6 +517,20 @@ jobs:
           $apksigners = @(Get-ChildItem -LiteralPath (Join-Path $env:ANDROID_HOME 'build-tools') `
             -Filter 'apksigner.bat' -Recurse -File | Sort-Object FullName -Descending)
           if ($apksigners.Count -eq 0) { throw 'Android apksigner is unavailable' }
+          # Gradle may retain the upstream debug certificate even though the
+          # injected signingConfig is present. Re-sign the completed APK with
+          # the persistent private key, then validate that exact certificate.
+          $signingPasswordFile = Join-Path $env:RUNNER_TEMP 'aoe2hd-signing-password.txt'
+          [IO.File]::WriteAllText($signingPasswordFile, $env:AOE2_ANDROID_KEYSTORE_PASSWORD, [Text.UTF8Encoding]::new($false))
+          $stableApk = Join-Path $env:RUNNER_TEMP 'aoe2hd-stable-signed.apk'
+          & $apksigners[0].FullName sign --ks $keystore --ks-type PKCS12 `
+            --ks-pass "file:$signingPasswordFile" --key-pass "file:$signingPasswordFile" `
+            --ks-key-alias $keyAliases[0] --out $stableApk $apk `
+            *> ../../../restricted-diagnostics/apksigner-sign.log
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stableApk)) {
+            throw 'Stable Android APK signing failed; private diagnostic bundle will be retained'
+          }
+          Move-Item -LiteralPath $stableApk -Destination $apk -Force
           $signingOutput = & $apksigners[0].FullName verify --print-certs $apk 2>&1
           if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed' }
           $apkSigners = @($signingOutput | ForEach-Object {
@@ -565,6 +579,8 @@ jobs:
         run: |
           Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-signing.p12') -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-signing-cert.der') -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-signing-password.txt') -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-stable-signed.apk') -Force -ErrorAction SilentlyContinue
 
       - name: Publish private APK as a numbered nightly release
         shell: pwsh
