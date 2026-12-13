@@ -72,6 +72,13 @@ jobs:
         shell: pwsh
         run: python -m pip install pefile==2023.2.7 capstone==5.0.6 unicorn==2.1.4
 
+      - name: Verify private runtime adapter injection fixtures
+        shell: pwsh
+        run: |
+          $env:AOE2_TEST_TMPDIR = Join-Path $env:RUNNER_TEMP 'aoe2-private-adapter-tests'
+          python -B .private/ci/test_prepare_eendor_aoe2_app.py
+          if ($LASTEXITCODE -ne 0) { throw 'Private runtime adapter fixtures failed' }
+
       - name: Fetch authorized executable and Goldberg module from private LFS
         shell: pwsh
         run: |
@@ -186,6 +193,7 @@ jobs:
             '.private/recomp-input/steam_api-entrypoints.json',
             '.private/recomp-input/steam_api-brr-manifest.json',
             '.private/ci/batch_lift.py',
+            '.private/ci/prepare_eendor_aoe2_app.py',
             '.private/ci/verify_steam_guest_module.py',
             '.private/ci/translation_regions.py',
             '.private/ci/verify_dispatch_coverage.py',
