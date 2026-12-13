@@ -43,6 +43,8 @@ jobs:
             ci/prepare_eendor_aoe2_app.py
             ci/batch_lift.py
             ci/test_eendor_opcode_batch.py
+            ci/test_translation_regions.py
+            ci/translation_regions.py
             ci/reuse_objects.py
             ci/verify_aoe2_private_inputs.py
             ci/android/AoEGameFolderImporter.java
@@ -83,6 +85,16 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12.8'
+
+      - name: Verify private switch-table translation fixtures
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath '.private/ci/translation_regions.py') -or
+              -not (Test-Path -LiteralPath '.private/ci/test_translation_regions.py')) {
+            throw 'Private sparse checkout is missing translation-region code or fixtures'
+          }
+          python -B .private/ci/test_translation_regions.py
+          if ($LASTEXITCODE -ne 0) { throw 'Switch-table translation fixtures failed' }
 
       - name: Install pinned lift dependencies
         shell: pwsh
@@ -133,11 +145,12 @@ jobs:
             '.private/gamefiles/AoK HD.exe',
             '.private/recomp-input/AoK-HD-brr-export.json',
             '.private/ci/batch_lift.py',
+            '.private/ci/translation_regions.py',
             '.private/.public-core/tools/near_return.py',
             '.private/.public-core/tools/eendor_opcode_batch.py'
           ) + @(Get-ChildItem -LiteralPath '.third_party/battle-realms-recomp/recomp' -Recurse -Filter '*.py' -File | Sort-Object FullName | ForEach-Object FullName)
           $hashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
-          $identity = @('public-decoder=4c421d5c0e0263b336883eb90e1731a5e3ded005', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
+          $identity = @('translation-cache-schema=4', 'public-decoder=4c421d5c0e0263b336883eb90e1731a5e3ded005', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
           $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join "`n"))
           $cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
           New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
