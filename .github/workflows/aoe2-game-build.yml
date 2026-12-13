@@ -465,11 +465,36 @@ jobs:
       - name: Build private AoK first-boot ARM64 APK
         shell: pwsh
         working-directory: .third_party/battle-realms-recomp/recompapp
+        env:
+          AOE2_ANDROID_KEYSTORE_B64: ${{ secrets.AOE2_ANDROID_KEYSTORE_B64 }}
+          AOE2_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.AOE2_ANDROID_KEYSTORE_PASSWORD }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:AOE2_ANDROID_KEYSTORE_B64) -or
+              [string]::IsNullOrWhiteSpace($env:AOE2_ANDROID_KEYSTORE_PASSWORD)) {
+            throw 'Stable Android signing secrets are unavailable; refusing to produce an unupdateable APK'
+          }
+          $keystore = Join-Path $env:RUNNER_TEMP 'aoe2hd-signing.p12'
+          $keystoreCert = Join-Path $env:RUNNER_TEMP 'aoe2hd-signing-cert.der'
+          $keystoreBytes = [Convert]::FromBase64String(($env:AOE2_ANDROID_KEYSTORE_B64 -replace '\s', ''))
+          [IO.File]::WriteAllBytes($keystore, $keystoreBytes)
+          [Array]::Clear($keystoreBytes, 0, $keystoreBytes.Length)
+          $keytool = Join-Path $env:JAVA_HOME 'bin/keytool.exe'
+          if (-not (Test-Path -LiteralPath $keytool)) { throw 'JDK keytool is unavailable' }
+          $keyInfo = & $keytool -list -v -storetype PKCS12 -keystore $keystore `
+            -storepass $env:AOE2_ANDROID_KEYSTORE_PASSWORD 2>&1
+          if ($LASTEXITCODE -ne 0) { throw 'Stable Android signing keystore could not be opened' }
+          $keyAliases = @($keyInfo | ForEach-Object {
+            if ($_ -match '^\s*Alias name:\s*(.+?)\s*$') { $Matches[1] }
+          })
+          if ($keyAliases.Count -ne 1) { throw "Expected one stable signing key alias, found $($keyAliases.Count)" }
+          $env:AOE2_ANDROID_KEYSTORE_PATH = $keystore
+          $env:AOE2_ANDROID_KEY_ALIAS = $keyAliases[0]
+          $versionCode = 1000 + [int]'${{ github.run_number }}'
           & '.\gradlew.bat' --no-daemon --max-workers=2 `
             '-PrecompLib=../build/recomp/librecomp.a' `
             '-PbundleGameData=false' `
             '-PuiEdition=launcher-hud' `
+            "-Paoe2VersionCode=$versionCode" `
             -x stageGuestAssets `
             -x stageRecompGraphics `
             assembleDebug *> ../../../restricted-diagnostics/gradle.log
@@ -484,6 +509,36 @@ jobs:
           if ($metadata.applicationId -ne 'org.aoe2hd.recomp') { throw 'Unexpected Android package ID' }
           python -c 'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); assert "lib/arm64-v8a/librecompjni.so" in z.namelist(), "ARM64 native runtime missing from APK"' $apk
           if ($LASTEXITCODE -ne 0) { throw 'APK does not contain the ARM64 native runtime' }
+          & $keytool -exportcert -storetype PKCS12 -keystore $keystore `
+            -storepass $env:AOE2_ANDROID_KEYSTORE_PASSWORD -alias $keyAliases[0] `
+            -file $keystoreCert *> ../../../restricted-diagnostics/signing-cert-export.log
+          if ($LASTEXITCODE -ne 0) { throw 'Stable Android signing certificate export failed' }
+          $expectedSigner = (Get-FileHash -Algorithm SHA256 -LiteralPath $keystoreCert).Hash.ToLowerInvariant()
+          $apksigners = @(Get-ChildItem -LiteralPath (Join-Path $env:ANDROID_HOME 'build-tools') `
+            -Filter 'apksigner.bat' -Recurse -File | Sort-Object FullName -Descending)
+          if ($apksigners.Count -eq 0) { throw 'Android apksigner is unavailable' }
+          $signingOutput = & $apksigners[0].FullName verify --print-certs $apk 2>&1
+          if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed' }
+          $apkSigners = @($signingOutput | ForEach-Object {
+            if ($_ -match 'Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]{64})') {
+              $Matches[1].ToLowerInvariant()
+            }
+          })
+          if ($apkSigners.Count -ne 1 -or $apkSigners[0] -ne $expectedSigner) {
+            throw 'APK signature does not match the persistent AoE II HD signing key'
+          }
+          $apkSigner = $apkSigners[0]
+          $aapt = Join-Path $apksigners[0].DirectoryName 'aapt.exe'
+          if (-not (Test-Path -LiteralPath $aapt)) { throw 'Android aapt is unavailable' }
+          $badging = & $aapt dump badging $apk 2>&1
+          if ($LASTEXITCODE -ne 0) { throw 'APK manifest verification failed' }
+          $badgingText = $badging -join "`n"
+          if ($badgingText -match "package: name='org\.aoe2hd\.recomp' versionCode='([0-9]+)'") {
+            $apkVersionCode = [int]$Matches[1]
+          } else {
+            throw 'APK package name or version code could not be read'
+          }
+          if ($apkVersionCode -ne $versionCode) { throw 'APK version code is not the expected monotonic build number' }
           $apkHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $apk).Hash.ToLowerInvariant()
           $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $env:GITHUB_WORKSPACE '.private/gamefiles/AoK HD.exe')).Hash.ToLowerInvariant()
           $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath '../build/recomp/librecomp.a').Hash.ToLowerInvariant()
@@ -496,11 +551,20 @@ jobs:
             arm64_archive_sha256 = $archiveHash
             apk_file = [IO.Path]::GetFileName($apk)
             apk_sha256 = $apkHash
+            apk_signer_sha256 = $apkSigner
+            version_code = $apkVersionCode
             game_data = 'selected on device via folder picker; accessed in place with All files access, never copied into app storage'
           }
           $reportPath = Join-Path (Split-Path -Parent $apk) 'aokhd-firstboot-report.json'
           $report | ConvertTo-Json | Set-Content -LiteralPath $reportPath -Encoding utf8
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "`nAPK integrity report and digest stored only in the private release."
+
+      - name: Remove temporary Android signing material
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-signing.p12') -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-signing-cert.der') -Force -ErrorAction SilentlyContinue
 
       - name: Publish private APK as a numbered nightly release
         shell: pwsh
@@ -557,6 +621,9 @@ jobs:
 
           Source revision: $sourceSha
           APK SHA-256: $apkHash
+          Version code: $($reportData.version_code)
+          Signing certificate SHA-256: $($reportData.apk_signer_sha256)
+          This build uses the persistent signer and increasing version codes for in-place updates. Do not uninstall the existing app if Android rejects an update.
           Game files are selected on the device and remain in place. This APK contains no game data.
           "@ | Set-Content -LiteralPath $notesPath -Encoding utf8
           gh release create $tag $nightlyApk $report @privateEvidence `
