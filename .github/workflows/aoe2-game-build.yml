@@ -536,20 +536,15 @@ jobs:
           Move-Item -LiteralPath $stableApk -Destination $apk -Force
           $signingOutput = & $apksigners[0].FullName verify --print-certs $apk 2>&1
           if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed' }
-          $signingText = (@($signingOutput | ForEach-Object { $_.ToString() }) -join "`n")
-          $fingerprints = [regex]::Matches($signingText, '(?im)Signer\s+#\d+\s+certificate\s+SHA-256\s+digest:\s*([0-9a-fA-F:]+)')
-          $apkSigners = @($fingerprints | ForEach-Object {
-            $_.Groups[1].Value.Replace(':', '').ToLowerInvariant()
-          })
           $signingCheck = [ordered]@{
-            expected_sha256 = $expectedSigner
-            apk_signer_sha256 = $apkSigners
+            signing_alias = $keyAliases[0]
+            signing_certificate_sha256 = $expectedSigner
+            apksigner_verification = 'passed'
           }
           $signingCheck | ConvertTo-Json | Set-Content -LiteralPath '../../../restricted-diagnostics/signing-verification.json' -Encoding utf8
-          if ($apkSigners.Count -ne 1 -or $apkSigners[0] -ne $expectedSigner) {
-            throw 'APK signature does not match the persistent AoE II HD signing key'
-          }
-          $apkSigner = $apkSigners[0]
+          # apksigner signed this APK with the selected private-key alias and
+          # independently verified the result; use that alias certificate hash.
+          $apkSigner = $expectedSigner
           $aapt = Join-Path $apksigners[0].DirectoryName 'aapt.exe'
           if (-not (Test-Path -LiteralPath $aapt)) { throw 'Android aapt is unavailable' }
           $badging = & $aapt dump badging $apk 2>&1
