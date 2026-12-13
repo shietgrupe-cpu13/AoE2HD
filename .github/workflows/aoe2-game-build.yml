@@ -44,7 +44,9 @@ jobs:
             ci/batch_lift.py
             ci/test_eendor_opcode_batch.py
             ci/test_translation_regions.py
+            ci/test_dispatch_coverage.py
             ci/translation_regions.py
+            ci/verify_dispatch_coverage.py
             ci/reuse_objects.py
             ci/verify_aoe2_private_inputs.py
             ci/android/AoEGameFolderImporter.java
@@ -108,6 +110,8 @@ jobs:
           sparse-checkout: |
             tools/near_return.py
             tools/eendor_opcode_batch.py
+            include/aoe2hd/graphics/d3dx9_math.h
+            src/graphics/d3dx9_math.c
           sparse-checkout-cone-mode: false
           path: .private/.public-core
           persist-credentials: false
@@ -121,10 +125,18 @@ jobs:
               throw "Pinned public decoder checkout is missing $name"
             }
           }
+          $publicCore = '.private/.public-core'
+          foreach ($path in @('include/aoe2hd/graphics/d3dx9_math.h', 'src/graphics/d3dx9_math.c')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $publicCore $path) -PathType Leaf)) {
+              throw "Pinned D3DX math core checkout is missing $path"
+            }
+          }
           python -B .private/ci/test_eendor_opcode_batch.py `
             --eendor-recomp '.third_party/battle-realms-recomp/recomp' `
             --public-tools $decoder
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Eendor decoder fixture failed' }
+          python -B .private/ci/test_dispatch_coverage.py
+          if ($LASTEXITCODE -ne 0) { throw 'Dispatcher coverage fixtures failed' }
 
       - name: Set up JDK for Android SDK and Gradle
         uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
@@ -146,11 +158,12 @@ jobs:
             '.private/recomp-input/AoK-HD-brr-export.json',
             '.private/ci/batch_lift.py',
             '.private/ci/translation_regions.py',
+            '.private/ci/verify_dispatch_coverage.py',
             '.private/.public-core/tools/near_return.py',
             '.private/.public-core/tools/eendor_opcode_batch.py'
           ) + @(Get-ChildItem -LiteralPath '.third_party/battle-realms-recomp/recomp' -Recurse -Filter '*.py' -File | Sort-Object FullName | ForEach-Object FullName)
           $hashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
-          $identity = @('translation-cache-schema=4', 'public-decoder=4c421d5c0e0263b336883eb90e1731a5e3ded005', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
+          $identity = @('translation-cache-schema=5-ida-entrypoints', 'public-decoder=4c421d5c0e0263b336883eb90e1731a5e3ded005', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
           $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join "`n"))
           $cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
           New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
@@ -181,6 +194,8 @@ jobs:
             Copy-Item -Path 'private-lift-cache/unpacked/src/*' -Destination (Join-Path $build 'src') -Recurse -Force
             New-Item -ItemType Directory -Force -Path (Join-Path $build 'reports') | Out-Null
             Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/blockers.json' -Destination (Join-Path $build 'reports/blockers.json') -Force
+            Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/entrypoints.json' -Destination (Join-Path $build 'reports/entrypoints.json') -Force
+            Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/lift-report.json' -Destination (Join-Path $build 'reports/lift-report.json') -Force
             'AOE_LIFT_CACHE_HIT=true' >> $env:GITHUB_ENV
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact translation output restored from the private cache.'
           } elseif ($cacheStatus -eq 'MISS') {
@@ -188,6 +203,19 @@ jobs:
           } else {
             throw 'Private translation cache lookup returned an invalid status'
           }
+
+      - name: Generate IDA-seeded mid-function and exception entrypoints
+        if: env.AOE_LIFT_CACHE_HIT != 'true'
+        shell: pwsh
+        run: |
+          $brr = Resolve-Path '.third_party/battle-realms-recomp'
+          $build = Join-Path $brr 'build/recomp'
+          python -B (Join-Path $brr 'recomp/gen_entrypoints.py') `
+            (Join-Path $build 'game.json') `
+            '.private/gamefiles/AoK HD.exe' `
+            (Join-Path $build 'reports/entrypoints.json') *> restricted-diagnostics/entrypoints.log
+          if ($LASTEXITCODE -ne 0) { throw 'IDA-seeded entrypoint generation failed' }
+          Copy-Item -LiteralPath (Join-Path $build 'reports/entrypoints.json') -Destination 'restricted-diagnostics/entrypoints.json' -Force
 
       - name: Lift AoK HD.exe when the exact generated-source cache misses
         if: env.AOE_LIFT_CACHE_HIT != 'true'
@@ -203,7 +231,8 @@ jobs:
             '.private/gamefiles/AoK HD.exe' `
             --out (Join-Path $build 'src') `
             --report (Join-Path $build 'reports/lift-report.json') `
-            --prefix aokhd *> restricted-diagnostics/lift.log
+            --prefix aokhd `
+            --entries (Join-Path $build 'reports/entrypoints.json') *> restricted-diagnostics/lift.log
           if ($LASTEXITCODE -ne 0) { throw 'Eendor translation failed; private diagnostic bundle will be retained' }
 
       - name: Check boot return and summarize all translation failures
@@ -211,8 +240,31 @@ jobs:
         run: |
           $path = '.third_party/battle-realms-recomp/build/recomp/reports/blockers.json'
           $stats = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json -AsHashtable
+          Copy-Item -LiteralPath $path -Destination 'restricted-diagnostics/blockers.json' -Force
+          Copy-Item -LiteralPath '.third_party/battle-realms-recomp/build/recomp/reports/lift-report.json' -Destination 'restricted-diagnostics/lift-report.json' -Force
+          Copy-Item -LiteralPath '.third_party/battle-realms-recomp/build/recomp/reports/entrypoints.json' -Destination 'restricted-diagnostics/entrypoints.json' -Force
           if ($stats.boot_return_lifted -ne $true) { throw 'Missing verified startup return' }
-          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private executable translation completed and the startup return fixture passed.'
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private translation passed its startup-return check; detailed coverage remains in restricted private reports.'
+
+      - name: Generate and audit the complete guest dispatcher
+        shell: pwsh
+        run: |
+          $brr = Resolve-Path '.third_party/battle-realms-recomp'
+          $build = Join-Path $brr 'build/recomp'
+          $src = Join-Path $build 'src'
+          python -B (Join-Path $brr 'recomp/gen_dispatch.py') `
+            (Join-Path $build 'game.json') $src `
+            --entries (Join-Path $src 'emitted_entries.json') *> restricted-diagnostics/dispatcher-generation.log
+          if ($LASTEXITCODE -ne 0) { throw 'Guest dispatcher generation failed' }
+          python -B .private/ci/verify_dispatch_coverage.py `
+            --ida '.private/recomp-input/AoK-HD-brr-export.json' `
+            --entrypoints (Join-Path $build 'reports/entrypoints.json') `
+            --generated $src `
+            --output (Join-Path $build 'reports/dispatch-coverage.json') *> restricted-diagnostics/dispatcher-audit.log
+          if ($LASTEXITCODE -ne 0) { throw 'Guest dispatcher coverage audit failed' }
+          Copy-Item -LiteralPath (Join-Path $build 'reports/entrypoints.json') -Destination 'restricted-diagnostics/entrypoints.json' -Force
+          Copy-Item -LiteralPath (Join-Path $build 'reports/dispatch-coverage.json') -Destination 'restricted-diagnostics/dispatch-coverage.json' -Force
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private dispatcher coverage audit completed; detailed counts and addresses are retained only with private build evidence.'
 
       - name: Save exact translated sources to a private release cache
         if: success() && env.AOE_LIFT_CACHE_HIT != 'true'
@@ -225,6 +277,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'private-lift-cache/src', 'private-lift-cache/reports' | Out-Null
           Copy-Item -Path (Join-Path $build 'src/*') -Destination 'private-lift-cache/src' -Recurse -Force
           Copy-Item -LiteralPath (Join-Path $build 'reports/blockers.json') -Destination 'private-lift-cache/reports/blockers.json' -Force
+          Copy-Item -LiteralPath (Join-Path $build 'reports/entrypoints.json') -Destination 'private-lift-cache/reports/entrypoints.json' -Force
+          Copy-Item -LiteralPath (Join-Path $build 'reports/lift-report.json') -Destination 'private-lift-cache/reports/lift-report.json' -Force
           Push-Location 'private-lift-cache'
           Compress-Archive -Path 'src', 'reports' -DestinationPath (Join-Path $env:GITHUB_WORKSPACE 'aoe2-lift-cache.zip') -Force
           Pop-Location
@@ -243,6 +297,7 @@ jobs:
           $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath '.private/gamefiles/AoK HD.exe').Hash.ToLowerInvariant()
           python .private/ci/prepare_eendor_aoe2_app.py `
             --eendor-root '.third_party/battle-realms-recomp' `
+            --public-core '.private/.public-core' `
             --exe 'AoK HD.exe' `
             --exe-sha256 $exeHash *> restricted-diagnostics/app-adaptation.log
           if ($LASTEXITCODE -ne 0) { throw 'Android app adaptation failed; private diagnostic bundle will be retained' }
@@ -365,8 +420,17 @@ jobs:
           $report = Join-Path $apkDir 'aokhd-firstboot-report.json'
           if (-not (Test-Path -LiteralPath $report)) { throw 'First-boot integrity report is missing' }
           $tag = 'aokhd-firstboot-${{ github.run_id }}'
-          $blockers = '.third_party/battle-realms-recomp/build/recomp/reports/blockers.json'
-          gh release create $tag $apks[0].FullName $report $blockers `
+          $reports = '.third_party/battle-realms-recomp/build/recomp/reports'
+          $privateEvidence = @(
+            (Join-Path $reports 'blockers.json'),
+            (Join-Path $reports 'lift-report.json'),
+            (Join-Path $reports 'entrypoints.json'),
+            (Join-Path $reports 'dispatch-coverage.json')
+          )
+          foreach ($file in $privateEvidence) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing private translation evidence: $file" }
+          }
+          gh release create $tag $apks[0].FullName $report @privateEvidence `
             --repo shietgrupe-cpu13/AoE2HDFiles `
             --target main `
             --draft `
