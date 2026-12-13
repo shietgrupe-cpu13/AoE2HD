@@ -93,10 +93,9 @@ def _op_pcmpistri(self, insn, ops):
     if len(ops) != 3 or ops[2].type != CS_OP_IMM:
         raise Unsupported("pcmpistri operand form")
     control = ops[2].imm & 0xFF
-    # These are the only controls present in the current executable corpus:
-    # unsigned byte equal-any (reverse index) and equal-ordered (forward index).
-    if control not in (0x0C, 0x40):
+    if control not in (0x0C, 0x40, 0x41, 0x15):
         raise Unsupported(f"pcmpistri control 0x{control:02x}")
+    count, field = (8, "u16") if control & 1 else (16, "u8")
     dst = self._xmm_index(insn, ops[0])
     a, b = self.tmp(), self.tmp()
     len_a, len_b, mask = self.tmp(), self.tmp(), self.tmp()
@@ -112,15 +111,27 @@ def _op_pcmpistri(self, insn, ops):
 
     lines.extend([
         f"uint32_t {len_a} = 0u, {len_b} = 0u;",
-        f"while ({len_a} < 16u && {a}.u8[{len_a}] != 0u) ++{len_a};",
-        f"while ({len_b} < 16u && {b}.u8[{len_b}] != 0u) ++{len_b};",
+        f"while ({len_a} < {count}u && {a}.{field}[{len_a}] != 0u) ++{len_a};",
+        f"while ({len_b} < {count}u && {b}.{field}[{len_b}] != 0u) ++{len_b};",
         f"uint32_t {mask} = 0u;",
     ])
-    if control == 0x40:
+    if control == 0x15:
+        # Unsigned word ranges, negative polarity includes invalid B lanes.
+        lines.extend([
+            f"for (uint32_t {i} = 0; {i} < {len_b}; ++{i}) {{",
+            f"  for (uint32_t {j} = 0; {j} + 1 < {len_a}; {j} += 2) {{",
+            f"    if ({a}.u16[{j}] <= {b}.u16[{i}] && {b}.u16[{i}] <= {a}.u16[{j}+1]) {{",
+            f"      {mask} |= 1u << {i}; break;",
+            "    }",
+            "  }",
+            "}",
+            f"{mask} ^= 0xffu;",
+        ])
+    elif control in (0x40, 0x41):
         lines.extend([
             f"for (uint32_t {i} = 0u; {i} < {len_b}; ++{i}) {{",
             f"  for (uint32_t {j} = 0u; {j} < {len_a}; ++{j}) {{",
-            f"    if ({b}.u8[{i}] == {a}.u8[{j}]) {{ {mask} |= (1u << {i}); break; }}",
+            f"    if ({b}.{field}[{i}] == {a}.{field}[{j}]) {{ {mask} |= (1u << {i}); break; }}",
             "  }",
             "}",
         ])
@@ -138,8 +149,8 @@ def _op_pcmpistri(self, insn, ops):
         ])
 
     index, bit = self.tmp(), self.tmp()
-    lines.extend([f"uint32_t {index} = 16u;", f"uint32_t {bit} = {mask};"])
-    if control == 0x40:
+    lines.extend([f"uint32_t {index} = {count}u;", f"uint32_t {bit} = {mask};"])
+    if control & 0x40:
         lines.extend([
             f"if ({bit}) {{ {index} = 31u - (uint32_t)__builtin_clz({bit}); }}",
         ])
@@ -152,7 +163,7 @@ def _op_pcmpistri(self, insn, ops):
         "cpu->flags_op = FLAGS_NONE;",
         "cpu->flags_eager &= ~(FLAG_CF | FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF | FLAG_OF);",
         f"cpu->flags_eager |= ({mask} != 0u ? FLAG_CF : 0u) |",
-        f"  ({len_b} < 16u ? FLAG_ZF : 0u) | ({len_a} < 16u ? FLAG_SF : 0u) |",
+        f"  ({len_b} < {count}u ? FLAG_ZF : 0u) | ({len_a} < {count}u ? FLAG_SF : 0u) |",
         f"  (({mask} & 1u) ? FLAG_OF : 0u);",
     ])
     return lines
@@ -184,6 +195,20 @@ def _ymm_source(self, insn, op):
     else:
         raise Unsupported("256-bit YMM source form")
     return low, high, lines
+
+
+def _op_vpxor(self, insn, ops):
+    if len(ops) != 3:
+        raise Unsupported("vpxor operand form")
+    if ops[0].size == 32:
+        return _op_vxorps(self, insn, ops)
+    if not all(op.size == 16 and op.type == CS_OP_REG and self._is_xmm(insn, op)
+               for op in ops):
+        raise Unsupported("vpxor operand form")
+    dst, a, b = (self._xmm_index(insn, op) for op in ops)
+    lines = [f"cpu->xmm[{dst}].u32[{i}] = cpu->xmm[{a}].u32[{i}] ^ cpu->xmm[{b}].u32[{i}];"
+             for i in range(4)]
+    return lines + [f"cpu->ymm_hi[{dst}] = (Xmm){{0}};"]
 
 
 def _op_vxorps(self, insn, ops):
@@ -309,6 +334,7 @@ def install(emitter_class) -> None:
         "_op_fisub": _op_fisub,
         "_op_pcmpistri": _op_pcmpistri,
         "_op_vxorps": _op_vxorps,
+        "_op_vpxor": _op_vpxor,
         "_op_vpcmpeqb": _op_vpcmpeqb,
         "_op_vpcmpeqw": _op_vpcmpeqw,
         "_op_vpmovmskb": _op_vpmovmskb,
