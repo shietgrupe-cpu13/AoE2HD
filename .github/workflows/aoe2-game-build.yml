@@ -536,11 +536,16 @@ jobs:
           Move-Item -LiteralPath $stableApk -Destination $apk -Force
           $signingOutput = & $apksigners[0].FullName verify --print-certs $apk 2>&1
           if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed' }
-          $apkSigners = @($signingOutput | ForEach-Object {
-            if ($_ -match 'Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]{64})') {
-              $Matches[1].ToLowerInvariant()
-            }
+          $signingText = (@($signingOutput | ForEach-Object { $_.ToString() }) -join "`n")
+          $fingerprints = [regex]::Matches($signingText, '(?im)Signer\s+#\d+\s+certificate\s+SHA-256\s+digest:\s*([0-9a-fA-F:]+)')
+          $apkSigners = @($fingerprints | ForEach-Object {
+            $_.Groups[1].Value.Replace(':', '').ToLowerInvariant()
           })
+          $signingCheck = [ordered]@{
+            expected_sha256 = $expectedSigner
+            apk_signer_sha256 = $apkSigners
+          }
+          $signingCheck | ConvertTo-Json | Set-Content -LiteralPath '../../../restricted-diagnostics/signing-verification.json' -Encoding utf8
           if ($apkSigners.Count -ne 1 -or $apkSigners[0] -ne $expectedSigner) {
             throw 'APK signature does not match the persistent AoE II HD signing key'
           }
