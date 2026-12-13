@@ -520,11 +520,14 @@ jobs:
           # Gradle may retain the upstream debug certificate even though the
           # injected signingConfig is present. Re-sign the completed APK with
           # the persistent private key, then validate that exact certificate.
-          $signingPasswordFile = Join-Path $env:RUNNER_TEMP 'aoe2hd-signing-password.txt'
-          [IO.File]::WriteAllText($signingPasswordFile, $env:AOE2_ANDROID_KEYSTORE_PASSWORD, [Text.UTF8Encoding]::new($false))
+          $storePasswordFile = Join-Path $env:RUNNER_TEMP 'aoe2hd-store-password.txt'
+          $keyPasswordFile = Join-Path $env:RUNNER_TEMP 'aoe2hd-key-password.txt'
+          $passwordText = $env:AOE2_ANDROID_KEYSTORE_PASSWORD + "`n"
+          [IO.File]::WriteAllText($storePasswordFile, $passwordText, [Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText($keyPasswordFile, $passwordText, [Text.UTF8Encoding]::new($false))
           $stableApk = Join-Path $env:RUNNER_TEMP 'aoe2hd-stable-signed.apk'
           & $apksigners[0].FullName sign --ks $keystore --ks-type PKCS12 `
-            --ks-pass "file:$signingPasswordFile" --key-pass "file:$signingPasswordFile" `
+            --ks-pass "file:$storePasswordFile" --key-pass "file:$keyPasswordFile" `
             --ks-key-alias $keyAliases[0] --out $stableApk $apk `
             *> ../../../restricted-diagnostics/apksigner-sign.log
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stableApk)) {
@@ -579,7 +582,8 @@ jobs:
         run: |
           Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-signing.p12') -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-signing-cert.der') -Force -ErrorAction SilentlyContinue
-          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-signing-password.txt') -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-store-password.txt') -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-key-password.txt') -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'aoe2hd-stable-signed.apk') -Force -ErrorAction SilentlyContinue
 
       - name: Publish private APK as a numbered nightly release
