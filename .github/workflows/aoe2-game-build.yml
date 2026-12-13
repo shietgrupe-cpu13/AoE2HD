@@ -86,7 +86,7 @@ jobs:
 
       - name: Install pinned lift dependencies
         shell: pwsh
-        run: python -m pip install pefile==2023.2.7 capstone==5.0.6
+        run: python -m pip install pefile==2023.2.7 capstone==5.0.6 unicorn==2.1.4
 
       - name: Load pinned public decoder beside the private lift driver
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
