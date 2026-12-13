@@ -47,6 +47,8 @@ jobs:
             ci/test_eendor_opcode_batch.py
             ci/test_import_audit.py
             ci/test_translation_regions.py
+            ci/test_indirect_call_audit.py
+            ci/audit_indirect_calls.py
             ci/audit_eendor_imports.py
             ci/batch_lift.py
             ci/translation_regions.py
@@ -138,6 +140,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Private import audit fixtures failed' }
           python -B .private/ci/test_translation_regions.py
           if ($LASTEXITCODE -ne 0) { throw 'Switch-table region fixtures failed' }
+          python -B .private/ci/test_indirect_call_audit.py
+          if ($LASTEXITCODE -ne 0) { throw 'Indirect-call audit fixtures failed' }
 
       - name: Compute exact private translation cache identity
         shell: pwsh
@@ -261,6 +265,16 @@ jobs:
             --out 'restricted-diagnostics/import-audit.json' *> restricted-diagnostics/import-audit.log
           if ($LASTEXITCODE -ne 0) { throw 'Private import coverage audit failed; restricted diagnostics will be retained' }
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private imported API coverage audit completed; detailed results are retained with the private build.'
+
+      - name: Decode indirect calls for private COM and Steam interface analysis
+        shell: pwsh
+        run: |
+          python -B .private/ci/audit_indirect_calls.py `
+            --exe '.private/gamefiles/AoK HD.exe' `
+            --export '.private/recomp-input/AoK-HD-brr-export.json' `
+            --out 'restricted-diagnostics/indirect-call-audit.json' *> restricted-diagnostics/indirect-call-audit.log
+          if ($LASTEXITCODE -ne 0) { throw 'Private indirect-call audit failed; restricted diagnostics will be retained' }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private indirect-call operand audit completed; interface identities remain unclassified pending dataflow review.'
 
       - name: Stage verified game-independent ARM64 runtime objects
         shell: pwsh
