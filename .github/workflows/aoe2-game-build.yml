@@ -46,6 +46,7 @@ jobs:
             gamefiles/steam_api.dll
             gamefiles/steam_appid.txt
             ci/prepare_eendor_aoe2_app.py
+            ci/test_prepare_eendor_aoe2_app.py
             ci/batch_lift.py
             ci/test_eendor_opcode_batch.py
             ci/test_translation_regions.py
