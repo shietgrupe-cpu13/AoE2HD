@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: private-android-archive-${{ github.ref }}
+  group: aoe2hd-game-build
   cancel-in-progress: false
 
 jobs:
@@ -502,7 +502,7 @@ jobs:
           $report | ConvertTo-Json | Set-Content -LiteralPath $reportPath -Encoding utf8
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "`nAPK integrity report and digest stored only in the private release."
 
-      - name: Publish private APK as a draft release asset
+      - name: Publish private APK as a numbered nightly release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
@@ -510,9 +510,8 @@ jobs:
           $apkDir = '.third_party/battle-realms-recomp/recompapp/build/outputs/apk/debug'
           $apks = @(Get-ChildItem -LiteralPath $apkDir -Filter '*.apk' -File)
           if ($apks.Count -ne 1) { throw 'Expected exactly one APK to publish' }
-          $report = Join-Path $apkDir 'aokhd-firstboot-report.json'
-          if (-not (Test-Path -LiteralPath $report)) { throw 'First-boot integrity report is missing' }
-          $tag = 'aokhd-firstboot-${{ github.run_id }}'
+          $sourceReport = Join-Path $apkDir 'aokhd-firstboot-report.json'
+          if (-not (Test-Path -LiteralPath $sourceReport)) { throw 'First-boot integrity report is missing' }
           $reports = '.third_party/battle-realms-recomp/build/recomp/reports'
           $privateEvidence = @(
             (Join-Path $reports 'blockers.json'),
@@ -527,15 +526,47 @@ jobs:
           foreach ($file in $privateEvidence) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing private translation evidence: $file" }
           }
-          gh release create $tag $apks[0].FullName $report @privateEvidence `
+
+          $existingNames = @(gh api --paginate --jq '.[].name' 'repos/shietgrupe-cpu13/AoE2HDFiles/releases?per_page=100')
+          if ($LASTEXITCODE -ne 0) { throw 'Could not determine the next private nightly number' }
+          $nightlyNumber = 0
+          foreach ($releaseName in $existingNames) {
+            if ($releaseName -match '^AoE2HDNightly([0-9]+)$') {
+              $candidate = [int]$Matches[1]
+              if ($candidate -gt $nightlyNumber) { $nightlyNumber = $candidate }
+            }
+          }
+          $nightlyNumber++
+          $nightlyName = "AoE2HDNightly$nightlyNumber"
+          $tag = "aokhd-nightly-$nightlyNumber"
+          $nightlyDir = Join-Path $env:RUNNER_TEMP $nightlyName
+          New-Item -ItemType Directory -Force -Path $nightlyDir | Out-Null
+          $nightlyApk = Join-Path $nightlyDir "$nightlyName.apk"
+          Copy-Item -LiteralPath $apks[0].FullName -Destination $nightlyApk
+          $report = Join-Path $nightlyDir 'aokhd-firstboot-report.json'
+          $reportData = Get-Content -Raw -LiteralPath $sourceReport | ConvertFrom-Json
+          $reportData.apk_file = "$nightlyName.apk"
+          $reportData | ConvertTo-Json | Set-Content -LiteralPath $report -Encoding utf8
+          $apkHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nightlyApk).Hash.ToLowerInvariant()
+          if ($apkHash -ne $reportData.apk_sha256) { throw 'Nightly APK checksum differs from the validated build report' }
+
+          $notesPath = Join-Path $nightlyDir 'release-notes.md'
+          $sourceSha = '${{ github.sha }}'
+          @"
+          Private AoE II HD Android nightly for device testing.
+
+          Source revision: $sourceSha
+          APK SHA-256: $apkHash
+          Game files are selected on the device and remain in place. This APK contains no game data.
+          "@ | Set-Content -LiteralPath $notesPath -Encoding utf8
+          gh release create $tag $nightlyApk $report @privateEvidence `
             --repo shietgrupe-cpu13/AoE2HDFiles `
             --target main `
-            --draft `
             --prerelease `
-            --title "AoE II HD first-boot APK (run ${{ github.run_number }})" `
-            --notes 'Private device-validation build. Contains generated ARM64 recompilation code, no game data. Verify the accompanying report and APK SHA-256 before installation.' *> restricted-diagnostics/private-release-upload.log
-          if ($LASTEXITCODE -ne 0) { throw 'Private draft release upload failed' }
-          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "`nPrivate validation package stored as draft release $tag."
+            --title $nightlyName `
+            --notes-file $notesPath *> restricted-diagnostics/private-release-upload.log
+          if ($LASTEXITCODE -ne 0) { throw 'Private nightly release upload failed' }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "`nPrivate device-test APK published as $nightlyName ($tag), SHA-256 $apkHash."
 
       - name: Preserve restricted failure diagnostics in the private repository
         if: failure()
