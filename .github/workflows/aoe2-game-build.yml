@@ -39,7 +39,12 @@ jobs:
           lfs: false
           sparse-checkout: |
             recomp-input/AoK-HD-brr-export.json
+            recomp-input/steam_api-brr-export.json
+            recomp-input/steam_api-entrypoints.json
+            recomp-input/steam_api-brr-manifest.json
             gamefiles/AoK HD.exe
+            gamefiles/steam_api.dll
+            gamefiles/steam_appid.txt
             ci/prepare_eendor_aoe2_app.py
             ci/batch_lift.py
             ci/test_eendor_opcode_batch.py
@@ -49,6 +54,8 @@ jobs:
             ci/verify_dispatch_coverage.py
             ci/reuse_objects.py
             ci/verify_aoe2_private_inputs.py
+            ci/verify_steam_guest_module.py
+            ci/test_verify_steam_guest_module.py
             ci/android/AoEGameFolderImporter.java
             ci/android/AoE2GameFolderBrowser.java
             ci/android/AoE2LauncherScreen.java
@@ -56,12 +63,12 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: true
 
-      - name: Fetch only AoK HD.exe from private LFS
+      - name: Fetch authorized executable and Goldberg module from private LFS
         shell: pwsh
         run: |
           Push-Location .private
           git lfs install --local
-          git lfs pull --include="gamefiles/AoK HD.exe"
+          git lfs pull --include="gamefiles/AoK HD.exe,gamefiles/steam_api.dll"
           $exe = Get-Item -LiteralPath 'gamefiles/AoK HD.exe'
           if ($exe.Length -lt 1024 -or [IO.File]::ReadAllBytes($exe.FullName)[0] -ne 0x4d) {
             throw 'Private executable is missing or invalid'
@@ -69,10 +76,26 @@ jobs:
           if (-not (Test-Path -LiteralPath 'recomp-input/AoK-HD-brr-export.json')) {
             throw 'IDA-seeded export is missing'
           }
+          foreach ($path in @(
+            'gamefiles/steam_api.dll', 'gamefiles/steam_appid.txt',
+            'recomp-input/steam_api-brr-export.json',
+            'recomp-input/steam_api-entrypoints.json',
+            'recomp-input/steam_api-brr-manifest.json'
+          )) { if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Private Steam module inputs are incomplete' } }
           Pop-Location
           New-Item -ItemType Directory -Force -Path 'restricted-diagnostics' | Out-Null
           python -B .private/ci/verify_aoe2_private_inputs.py '.private/gamefiles/AoK HD.exe' '.private/recomp-input/AoK-HD-brr-export.json' *> restricted-diagnostics/input-validation.log
           if ($LASTEXITCODE -ne 0) { throw 'Private input validation failed; private diagnostics will be retained' }
+          python -B .private/ci/test_verify_steam_guest_module.py *> restricted-diagnostics/steam-module-fixtures.log
+          if ($LASTEXITCODE -ne 0) { throw 'Private Steam module fixtures failed' }
+          python -B .private/ci/verify_steam_guest_module.py `
+            '.private/gamefiles/steam_api.dll' `
+            '.private/gamefiles/steam_appid.txt' `
+            '.private/recomp-input/steam_api-brr-export.json' `
+            '.private/recomp-input/AoK-HD-brr-export.json' `
+            '.private/recomp-input/steam_api-entrypoints.json' `
+            '.private/recomp-input/steam_api-brr-manifest.json' *> restricted-diagnostics/steam-module-validation.log
+          if ($LASTEXITCODE -ne 0) { throw 'Private Steam guest module validation failed' }
           Remove-Item -LiteralPath '.private/.git' -Recurse -Force
 
       - name: Check out pinned MIT Eendor translator and runtime
@@ -155,15 +178,21 @@ jobs:
         run: |
           $files = @(
             '.private/gamefiles/AoK HD.exe',
+            '.private/gamefiles/steam_api.dll',
+            '.private/gamefiles/steam_appid.txt',
             '.private/recomp-input/AoK-HD-brr-export.json',
+            '.private/recomp-input/steam_api-brr-export.json',
+            '.private/recomp-input/steam_api-entrypoints.json',
+            '.private/recomp-input/steam_api-brr-manifest.json',
             '.private/ci/batch_lift.py',
+            '.private/ci/verify_steam_guest_module.py',
             '.private/ci/translation_regions.py',
             '.private/ci/verify_dispatch_coverage.py',
             '.private/.public-core/tools/near_return.py',
             '.private/.public-core/tools/eendor_opcode_batch.py'
           ) + @(Get-ChildItem -LiteralPath '.third_party/battle-realms-recomp/recomp' -Recurse -Filter '*.py' -File | Sort-Object FullName | ForEach-Object FullName)
           $hashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
-          $identity = @('translation-cache-schema=5-ida-entrypoints', 'public-decoder=4c421d5c0e0263b336883eb90e1731a5e3ded005', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
+          $identity = @('translation-cache-schema=6-ida-entrypoints-steam-guest', 'public-decoder=4c421d5c0e0263b336883eb90e1731a5e3ded005', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'goldberg-guest-module-v1', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
           $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join "`n"))
           $cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
           New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
@@ -176,6 +205,10 @@ jobs:
           $build = Join-Path (Resolve-Path '.third_party/battle-realms-recomp') 'build/recomp'
           New-Item -ItemType Directory -Force -Path (Join-Path $build 'src'), (Join-Path $build 'reports') | Out-Null
           Copy-Item -LiteralPath '.private/recomp-input/AoK-HD-brr-export.json' -Destination (Join-Path $build 'game.json') -Force
+          $module = Join-Path $build 'modules/steam_api'
+          New-Item -ItemType Directory -Force -Path (Join-Path $module 'src') | Out-Null
+          Copy-Item -LiteralPath '.private/recomp-input/steam_api-brr-export.json' -Destination (Join-Path $module 'image.json') -Force
+          Copy-Item -LiteralPath '.private/recomp-input/steam_api-entrypoints.json' -Destination (Join-Path $build 'reports/steam_api-entrypoints.json') -Force
 
       - name: Restore only an exact private generated-source cache
         shell: pwsh
@@ -196,6 +229,9 @@ jobs:
             Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/blockers.json' -Destination (Join-Path $build 'reports/blockers.json') -Force
             Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/entrypoints.json' -Destination (Join-Path $build 'reports/entrypoints.json') -Force
             Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/lift-report.json' -Destination (Join-Path $build 'reports/lift-report.json') -Force
+            Copy-Item -Path 'private-lift-cache/unpacked/modules/steam_api/src/*' -Destination (Join-Path $build 'modules/steam_api/src') -Recurse -Force
+            Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/steam_api-blockers.json' -Destination (Join-Path $build 'reports/steam_api-blockers.json') -Force
+            Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/steam_api-lift-report.json' -Destination (Join-Path $build 'reports/steam_api-lift-report.json') -Force
             'AOE_LIFT_CACHE_HIT=true' >> $env:GITHUB_ENV
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact translation output restored from the private cache.'
           } elseif ($cacheStatus -eq 'MISS') {
@@ -235,6 +271,23 @@ jobs:
             --entries (Join-Path $build 'reports/entrypoints.json') *> restricted-diagnostics/lift.log
           if ($LASTEXITCODE -ne 0) { throw 'Eendor translation failed; private diagnostic bundle will be retained' }
 
+      - name: Lift the verified Goldberg Steam API guest module on cache misses
+        if: env.AOE_LIFT_CACHE_HIT != 'true'
+        shell: pwsh
+        run: |
+          $brr = Resolve-Path '.third_party/battle-realms-recomp'
+          $build = Join-Path $brr 'build/recomp'
+          $module = Join-Path $build 'modules/steam_api'
+          python -B .private/ci/batch_lift.py (Join-Path $brr 'recomp') `
+            (Join-Path $module 'image.json') `
+            '.private/gamefiles/steam_api.dll' `
+            --out (Join-Path $module 'src') `
+            --report (Join-Path $build 'reports/steam_api-lift-report.json') `
+            --blocker-report (Join-Path $build 'reports/steam_api-blockers.json') `
+            --entries (Join-Path $build 'reports/steam_api-entrypoints.json') `
+            --prefix steam_api --module-mode *> restricted-diagnostics/steam-api-lift.log
+          if ($LASTEXITCODE -ne 0) { throw 'Goldberg guest module translation failed' }
+
       - name: Check boot return and summarize all translation failures
         shell: pwsh
         run: |
@@ -243,7 +296,13 @@ jobs:
           Copy-Item -LiteralPath $path -Destination 'restricted-diagnostics/blockers.json' -Force
           Copy-Item -LiteralPath '.third_party/battle-realms-recomp/build/recomp/reports/lift-report.json' -Destination 'restricted-diagnostics/lift-report.json' -Force
           Copy-Item -LiteralPath '.third_party/battle-realms-recomp/build/recomp/reports/entrypoints.json' -Destination 'restricted-diagnostics/entrypoints.json' -Force
-          if ($stats.boot_return_lifted -ne $true) { throw 'Missing verified startup return' }
+          $moduleReports = '.third_party/battle-realms-recomp/build/recomp/reports'
+          Copy-Item -LiteralPath (Join-Path $moduleReports 'steam_api-blockers.json') -Destination 'restricted-diagnostics/steam_api-blockers.json' -Force
+          Copy-Item -LiteralPath (Join-Path $moduleReports 'steam_api-lift-report.json') -Destination 'restricted-diagnostics/steam_api-lift-report.json' -Force
+          Copy-Item -LiteralPath (Join-Path $moduleReports 'steam_api-entrypoints.json') -Destination 'restricted-diagnostics/steam_api-entrypoints.json' -Force
+          $moduleStats = Get-Content -Raw -LiteralPath (Join-Path $moduleReports 'steam_api-blockers.json') | ConvertFrom-Json -AsHashtable
+          if ($stats.boot_return_lifted -ne $true -or $stats.failed -ne 0 -or $stats.fully_lifted -ne $stats.functions) { throw 'AoK HD lift is incomplete; APK build blocked' }
+          if ($moduleStats.failed -ne 0 -or $moduleStats.fully_lifted -ne $moduleStats.functions) { throw 'Goldberg guest module lift is incomplete; APK build blocked' }
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private translation passed its startup-return check; detailed coverage remains in restricted private reports.'
 
       - name: Generate and audit the complete guest dispatcher
@@ -264,6 +323,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Guest dispatcher coverage audit failed' }
           Copy-Item -LiteralPath (Join-Path $build 'reports/entrypoints.json') -Destination 'restricted-diagnostics/entrypoints.json' -Force
           Copy-Item -LiteralPath (Join-Path $build 'reports/dispatch-coverage.json') -Destination 'restricted-diagnostics/dispatch-coverage.json' -Force
+          $module = Join-Path $build 'modules/steam_api'
+          $moduleDispatch = Join-Path $module 'dispatch'
+          python -B (Join-Path $brr 'recomp/gen_dispatch.py') `
+            (Join-Path $module 'image.json') $moduleDispatch `
+            --entries (Join-Path $module 'src/emitted_entries.json') *> restricted-diagnostics/steam-api-dispatch.log
+          if ($LASTEXITCODE -ne 0) { throw 'Steam guest module dispatcher generation failed' }
+          python -B .private/ci/verify_dispatch_coverage.py `
+            --ida (Join-Path $module 'image.json') `
+            --entrypoints (Join-Path $build 'reports/steam_api-entrypoints.json') `
+            --generated $moduleDispatch `
+            --output (Join-Path $build 'reports/steam_api-dispatch-coverage.json') *> restricted-diagnostics/steam-api-dispatch-audit.log
+          if ($LASTEXITCODE -ne 0) { throw 'Steam guest module dispatcher coverage failed' }
+          Copy-Item -LiteralPath (Join-Path $build 'reports/steam_api-dispatch-coverage.json') -Destination 'restricted-diagnostics/steam_api-dispatch-coverage.json' -Force
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private dispatcher coverage audit completed; detailed counts and addresses are retained only with private build evidence.'
 
       - name: Save exact translated sources to a private release cache
@@ -274,13 +346,16 @@ jobs:
         run: |
           $tag = Get-Content -Raw -LiteralPath 'private-lift-cache/cache-tag.txt'
           $build = Join-Path (Resolve-Path '.third_party/battle-realms-recomp') 'build/recomp'
-          New-Item -ItemType Directory -Force -Path 'private-lift-cache/src', 'private-lift-cache/reports' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'private-lift-cache/src', 'private-lift-cache/modules/steam_api/src', 'private-lift-cache/reports' | Out-Null
           Copy-Item -Path (Join-Path $build 'src/*') -Destination 'private-lift-cache/src' -Recurse -Force
+          Copy-Item -Path (Join-Path $build 'modules/steam_api/src/*') -Destination 'private-lift-cache/modules/steam_api/src' -Recurse -Force
           Copy-Item -LiteralPath (Join-Path $build 'reports/blockers.json') -Destination 'private-lift-cache/reports/blockers.json' -Force
           Copy-Item -LiteralPath (Join-Path $build 'reports/entrypoints.json') -Destination 'private-lift-cache/reports/entrypoints.json' -Force
           Copy-Item -LiteralPath (Join-Path $build 'reports/lift-report.json') -Destination 'private-lift-cache/reports/lift-report.json' -Force
+          Copy-Item -LiteralPath (Join-Path $build 'reports/steam_api-blockers.json') -Destination 'private-lift-cache/reports/steam_api-blockers.json' -Force
+          Copy-Item -LiteralPath (Join-Path $build 'reports/steam_api-lift-report.json') -Destination 'private-lift-cache/reports/steam_api-lift-report.json' -Force
           Push-Location 'private-lift-cache'
-          Compress-Archive -Path 'src', 'reports' -DestinationPath (Join-Path $env:GITHUB_WORKSPACE 'aoe2-lift-cache.zip') -Force
+          Compress-Archive -Path 'src', 'modules', 'reports' -DestinationPath (Join-Path $env:GITHUB_WORKSPACE 'aoe2-lift-cache.zip') -Force
           Pop-Location
           python -B .github/scripts/private_lift_cache.py upload $tag 'aoe2-lift-cache.zip' 'private-lift-cache/upload-status.txt' *> restricted-diagnostics/lift-cache-upload.log
           $uploadCommand = $LASTEXITCODE
@@ -330,7 +405,7 @@ jobs:
             -Opt '-O2' `
             -GameExe '../../.private/gamefiles/AoK HD.exe' `
             -WithoutCampaign `
-            -Modules @() *> ../../restricted-diagnostics/native-build.log
+            -Modules @('steam_api.dll=../../.private/gamefiles/steam_api.dll') *> ../../restricted-diagnostics/native-build.log
           if ($LASTEXITCODE -ne 0) { throw 'Eendor Android ARM64 archive build failed; private diagnostic bundle will be retained' }
 
       - name: Verify archive and write exact-build report
@@ -425,7 +500,11 @@ jobs:
             (Join-Path $reports 'blockers.json'),
             (Join-Path $reports 'lift-report.json'),
             (Join-Path $reports 'entrypoints.json'),
-            (Join-Path $reports 'dispatch-coverage.json')
+            (Join-Path $reports 'dispatch-coverage.json'),
+            (Join-Path $reports 'steam_api-blockers.json'),
+            (Join-Path $reports 'steam_api-lift-report.json'),
+            (Join-Path $reports 'steam_api-entrypoints.json'),
+            (Join-Path $reports 'steam_api-dispatch-coverage.json')
           )
           foreach ($file in $privateEvidence) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing private translation evidence: $file" }

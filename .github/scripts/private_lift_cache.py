@@ -62,7 +62,21 @@ def valid_cache(path: Path, digest: str | None) -> bool:
             if archive.testzip() is not None:
                 return False
             names = set(archive.namelist())
-            return "reports/blockers.json" in names and any(name.startswith("src/") for name in names)
+            required = {
+                "reports/blockers.json",
+                "reports/steam_api-blockers.json",
+                "reports/steam_api-lift-report.json",
+                "modules/steam_api/src/emitted_entries.json",
+            }
+            return (
+                required <= names
+                and any(name.startswith("src/") for name in names)
+                and any(name.startswith("modules/steam_api/src/") for name in names)
+                and any(
+                    name.startswith("modules/steam_api/src/steam_api_") and name.endswith(".c")
+                    for name in names
+                )
+            )
     except (OSError, zipfile.BadZipFile):
         return False
 
