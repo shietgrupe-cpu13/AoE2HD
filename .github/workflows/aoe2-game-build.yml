@@ -60,6 +60,8 @@ jobs:
             ci/verify_aoe2_private_inputs.py
             ci/verify_steam_guest_module.py
             ci/test_verify_steam_guest_module.py
+            ci/audit_eendor_imports.py
+            ci/test_import_audit.py
             ci/android/AoEGameFolderImporter.java
             ci/android/AoE2GameFolderBrowser.java
             ci/android/AoE2LauncherScreen.java
@@ -96,6 +98,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'AoE2 runtime directory injection fixtures failed' }
           python -B .private/ci/test_guest_import_collision_audit.py
           if ($LASTEXITCODE -ne 0) { throw 'Guest import collision audit fixtures failed' }
+          python -B .private/ci/test_import_audit.py
+          if ($LASTEXITCODE -ne 0) { throw 'Private import audit fixtures failed' }
 
       - name: Fetch authorized executable and Goldberg module from private LFS
         shell: pwsh
@@ -398,6 +402,18 @@ jobs:
             --exe-sha256 $exeHash *> restricted-diagnostics/app-adaptation.log
           if ($LASTEXITCODE -ne 0) { throw 'Android app adaptation failed; private diagnostic bundle will be retained' }
 
+      - name: Audit all imported APIs against the adapted runtime
+        shell: pwsh
+        run: |
+          $build = '.third_party/battle-realms-recomp/build/recomp'
+          python -B .private/ci/audit_eendor_imports.py `
+            --imports '.private/recomp-input/AoK-HD-brr-export.json' `
+            --runtime '.third_party/battle-realms-recomp/recomp/runtime' `
+            --usage-report (Join-Path $build 'reports/lift-report.json') `
+            --guest-module-exports "steam_api=$((Join-Path $build 'modules/steam_api/image.json'))" `
+            --out (Join-Path $build 'reports/import-audit.json') *> restricted-diagnostics/import-audit.log
+          if ($LASTEXITCODE -ne 0) { throw 'Complete private import audit failed' }
+
       - name: Stage verified game-independent ARM64 runtime objects
         shell: pwsh
         env:
@@ -608,7 +624,8 @@ jobs:
             (Join-Path $reports 'steam_api-blockers.json'),
             (Join-Path $reports 'steam_api-lift-report.json'),
             (Join-Path $reports 'steam_api-entrypoints.json'),
-            (Join-Path $reports 'steam_api-dispatch-coverage.json')
+            (Join-Path $reports 'steam_api-dispatch-coverage.json'),
+            (Join-Path $reports 'import-audit.json')
           )
           foreach ($file in $privateEvidence) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing private translation evidence: $file" }
