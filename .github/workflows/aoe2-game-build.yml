@@ -471,8 +471,15 @@ jobs:
           $clang = Join-Path $toolchain 'bin/clang.exe'
           $env:AOE2_TEST_AARCH64_CLANG = $clang
           $env:AOE2_TEST_AARCH64_SYSROOT = Join-Path $toolchain 'sysroot'
+          $brr = '.third_party/battle-realms-recomp'
+          $build = Join-Path $brr 'build/recomp'
           $runtime = '.third_party/battle-realms-recomp/recomp/runtime'
-          $generated = '.third_party/battle-realms-recomp/build/recomp/src'
+          $generated = Join-Path $build 'src'
+          & python -I (Join-Path $brr 'recomp/gen_imports.py') `
+            (Join-Path $build 'game.json') $generated `
+            --module (Join-Path $build 'modules/steam_api/image.json') `
+            --guest-module 'AoK HD' --guest-module 'AoK HD.exe' --guest-module 'steam_api.dll'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not generate the merged import header for syntax validation' }
           foreach ($source in @('win32_d3dx9_texture.c', 'aoe2hd_texture_decode.c')) {
             & $clang '--target=aarch64-linux-android24' "--sysroot=$(Join-Path $toolchain 'sysroot')" `
               -std=c11 -Wall -Wextra -Werror -fsyntax-only `
