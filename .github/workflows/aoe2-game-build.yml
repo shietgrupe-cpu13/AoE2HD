@@ -8,6 +8,8 @@ on:
       - 'include/**'
       - 'tools/**'
       - 'CMakeLists.txt'
+      - '.github/scripts/private_object_cache.py'
+      - 'tests/test_private_object_cache.py'
       - '.github/workflows/aoe2-game-build.yml'
   workflow_dispatch:
 
@@ -19,8 +21,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    if: github.repository == 'shietgrupe-cpu13/AoE2HD'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check out public source only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Run public synthetic fixtures
+        run: |
+          python3 -B tests/test_private_lift_cache.py
+          python3 -B tests/test_private_object_cache.py
+
+      - name: Configure public renderer and runtime fixtures
+        run: cmake -S . -B build/public-preflight -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compile and run public fixtures
+        run: |
+          cmake --build build/public-preflight --parallel 2
+          ctest --test-dir build/public-preflight --output-on-failure
+
   archive:
     if: github.repository == 'shietgrupe-cpu13/AoE2HD'
+    needs: preflight
     runs-on: windows-2022
     timeout-minutes: 240
     steps:
@@ -92,14 +118,22 @@ jobs:
           AOE2_EENDOR_RUNTIME: .third_party/battle-realms-recomp/recomp/runtime
         run: |
           $env:AOE2_TEST_TMPDIR = Join-Path $env:RUNNER_TEMP 'aoe2-private-adapter-tests'
-          python -B .private/ci/test_prepare_eendor_aoe2_app.py
-          if ($LASTEXITCODE -ne 0) { throw 'Private runtime adapter fixtures failed' }
-          python -B .private/ci/test_eendor_aoe2_injection.py
-          if ($LASTEXITCODE -ne 0) { throw 'AoE2 runtime directory injection fixtures failed' }
-          python -B .private/ci/test_guest_import_collision_audit.py
-          if ($LASTEXITCODE -ne 0) { throw 'Guest import collision audit fixtures failed' }
-          python -B .private/ci/test_import_audit.py
-          if ($LASTEXITCODE -ne 0) { throw 'Private import audit fixtures failed' }
+          New-Item -ItemType Directory -Force -Path 'restricted-diagnostics' | Out-Null
+          $suites = @(
+            @('.private/ci/test_prepare_eendor_aoe2_app.py', 'adapter-fixtures'),
+            @('.private/ci/test_eendor_aoe2_injection.py', 'runtime-injection-fixtures'),
+            @('.private/ci/test_guest_import_collision_audit.py', 'import-collision-fixtures'),
+            @('.private/ci/test_import_audit.py', 'import-audit-fixtures')
+          )
+          foreach ($suite in $suites) {
+            $label = $suite[1]
+            python -B $suite[0] *> "restricted-diagnostics/$label.log"
+            if ($LASTEXITCODE -ne 0) {
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Private preflight failed in suite: $label. Detailed output is retained in the private diagnostics release."
+              throw "Private preflight failed in $label; details are restricted."
+            }
+          }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private runtime fixture suites passed.'
 
       - name: Fetch authorized executable and Goldberg module from private LFS
         shell: pwsh
@@ -145,8 +179,8 @@ jobs:
               -not (Test-Path -LiteralPath '.private/ci/test_translation_regions.py')) {
             throw 'Private sparse checkout is missing translation-region code or fixtures'
           }
-          python -B .private/ci/test_translation_regions.py
-          if ($LASTEXITCODE -ne 0) { throw 'Switch-table translation fixtures failed' }
+          python -B .private/ci/test_translation_regions.py *> restricted-diagnostics/translation-region-fixtures.log
+          if ($LASTEXITCODE -ne 0) { throw 'Private switch-table translation fixtures failed; details are retained privately' }
 
       - name: Load pinned public decoder beside the private lift driver
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -179,10 +213,10 @@ jobs:
           }
           python -B .private/ci/test_eendor_opcode_batch.py `
             --eendor-recomp '.third_party/battle-realms-recomp/recomp' `
-            --public-tools $decoder
-          if ($LASTEXITCODE -ne 0) { throw 'Pinned Eendor decoder fixture failed' }
-          python -B .private/ci/test_dispatch_coverage.py
-          if ($LASTEXITCODE -ne 0) { throw 'Dispatcher coverage fixtures failed' }
+            --public-tools $decoder *> restricted-diagnostics/decoder-fixtures.log
+          if ($LASTEXITCODE -ne 0) { throw 'Private pinned decoder fixtures failed; details are retained privately' }
+          python -B .private/ci/test_dispatch_coverage.py *> restricted-diagnostics/dispatch-fixtures.log
+          if ($LASTEXITCODE -ne 0) { throw 'Private dispatcher fixtures failed; details are retained privately' }
 
       - name: Set up JDK for Android SDK and Gradle
         uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
@@ -425,6 +459,26 @@ jobs:
           python -B .private/ci/reuse_objects.py *> restricted-diagnostics/reuse-objects.log
           if ($LASTEXITCODE -ne 0) { throw 'Independent runtime object staging failed' }
 
+      - name: Restore private ARM64 object candidates
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Force -Path 'private-object-cache' | Out-Null
+          python -B .github/scripts/private_object_cache.py download `
+            'private-object-cache' 'restricted-diagnostics/object-cache-download.status'
+          Remove-Item Env:GH_TOKEN
+          $status = (Get-Content -Raw 'restricted-diagnostics/object-cache-download.status').Trim()
+          if ($status -eq 'HIT') {
+            $obj = '.third_party/battle-realms-recomp/build/recomp/obj'
+            New-Item -ItemType Directory -Force -Path $obj | Out-Null
+            Copy-Item -Path 'private-object-cache/*.o' -Destination $obj -Force
+            Copy-Item -LiteralPath 'private-object-cache/validated.json' -Destination (Join-Path $obj 'validated.json') -Force
+            Write-Host 'Private validated object candidates restored.'
+          } else {
+            Write-Host 'No valid private object cache available; compiling from current inputs.'
+          }
+
       - name: Build the pinned Eendor runtime and full ARM64 archive
         shell: pwsh
         working-directory: .third_party/battle-realms-recomp
@@ -433,17 +487,62 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $ndk 'toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe'))) {
             throw "Android NDK 28.2.13676358 was not installed at $ndk"
           }
-          & '.\recomp\build_recomp.ps1' `
-            -Ndk $ndk `
-            -Src 'build/recomp/src' `
-            -Obj 'build/recomp/obj' `
-            -Lib 'build/recomp/librecomp.a' `
-            -Jobs 2 `
-            -Opt '-O2' `
-            -GameExe '../../.private/gamefiles/AoK HD.exe' `
-            -WithoutCampaign `
-            -Modules @('steam_api.dll=../../.private/gamefiles/steam_api.dll') *> ../../restricted-diagnostics/native-build.log
-          if ($LASTEXITCODE -ne 0) { throw 'Eendor Android ARM64 archive build failed; private diagnostic bundle will be retained' }
+          $cpuCount = [Math]::Max(1, [int]$env:NUMBER_OF_PROCESSORS)
+          $memory = Get-CimInstance -ClassName Win32_OperatingSystem
+          $availableMb = [Math]::Floor($memory.FreePhysicalMemory / 1024)
+          $totalMb = [Math]::Floor($memory.TotalVisibleMemorySize / 1024)
+          $jobs = [Math]::Min($cpuCount, [Math]::Max(1, [Math]::Floor($availableMb / 2048)))
+          $metricsPath = '../../restricted-diagnostics/object-build-metrics.json'
+          $buildLog = '../../restricted-diagnostics/native-build.log'
+          New-Item -ItemType Directory -Force -Path '../../restricted-diagnostics' | Out-Null
+          @("NUMBER_OF_PROCESSORS=$env:NUMBER_OF_PROCESSORS", "cpu_count=$cpuCount", "available_memory_mb=$availableMb", "total_memory_mb=$totalMb", "jobs=$jobs") | Set-Content -LiteralPath $buildLog
+          $monitorDone = Join-Path $env:RUNNER_TEMP 'aoe2-object-monitor.done'
+          Remove-Item -LiteralPath $monitorDone -Force -ErrorAction SilentlyContinue
+          $monitor = Start-Job -ArgumentList $monitorDone -ScriptBlock {
+            param($done)
+            $peak = 0L
+            while (-not (Test-Path -LiteralPath $done)) {
+              $sum = (Get-Process -Name clang -ErrorAction SilentlyContinue | Measure-Object -Property WorkingSet64 -Sum).Sum
+              if ($sum -gt $peak) { $peak = [long]$sum }
+              Start-Sleep -Seconds 1
+            }
+            return $peak
+          }
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          $buildExit = 0
+          try {
+            & '.\recomp\build_recomp.ps1' `
+              -Ndk $ndk `
+              -Src 'build/recomp/src' `
+              -Obj 'build/recomp/obj' `
+              -Lib 'build/recomp/librecomp.a' `
+              -Jobs $jobs `
+              -Opt '-O2' `
+              -GameExe '../../.private/gamefiles/AoK HD.exe' `
+              -WithoutCampaign `
+              -Modules @('steam_api.dll=../../.private/gamefiles/steam_api.dll') *>> $buildLog
+            $buildExit = $LASTEXITCODE
+          } catch {
+            $buildExit = 1
+            ($_ | Out-String) | Add-Content -LiteralPath $buildLog
+          } finally {
+            $clock.Stop()
+            Set-Content -LiteralPath $monitorDone -Value 'done'
+            Wait-Job -Job $monitor | Out-Null
+            $peakBytes = Receive-Job -Job $monitor
+            Remove-Job -Job $monitor
+          }
+          $nativeLog = Get-Content -Raw -LiteralPath $buildLog
+          $pending = if ($nativeLog -match 'compiling (\d+) translation units with') { [int]$Matches[1] } else { $null }
+          $skipped = if ($nativeLog -match 'up to date: (\d+)') { [int]$Matches[1] } else { 0 }
+          $compiled = $null
+          $innerSeconds = $null
+          if ($nativeLog -match 'compiled (\d+)/(\d+) in ([0-9.]+) s') {
+            $compiled = [int]$Matches[1]
+            $innerSeconds = [double]$Matches[3]
+          }
+          [ordered]@{ cpu_count=$cpuCount; processor_count_env=$env:NUMBER_OF_PROCESSORS; available_memory_mb=$availableMb; total_memory_mb=$totalMb; jobs=$jobs; elapsed_seconds=[Math]::Round($clock.Elapsed.TotalSeconds,1); peak_clang_working_set_mb=[Math]::Round(([double]$peakBytes / 1MB),1); cache_skipped=$skipped; cache_pending=$pending; compiled_units=$compiled; inner_compile_seconds=$innerSeconds } | ConvertTo-Json | Set-Content -LiteralPath $metricsPath -Encoding utf8
+          if ($buildExit -ne 0) { throw 'Eendor Android ARM64 archive build failed; private diagnostic bundle will be retained' }
 
       - name: Verify archive and write exact-build report
         shell: pwsh
@@ -469,9 +568,24 @@ jobs:
             archive_sha256 = $hash
             archive_bytes = (Get-Item -LiteralPath $lib).Length
             object_members = $members.Count
+            object_build_metrics = (Get-Content -Raw -LiteralPath '../../restricted-diagnostics/object-build-metrics.json' | ConvertFrom-Json)
           }
           $report | ConvertTo-Json | Set-Content -LiteralPath 'build/recomp/archive-report.json' -Encoding utf8
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'ARM64 archive validated for Android packaging.'
+
+      - name: Save private validated ARM64 object candidates
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+        run: |
+          python -B .github/scripts/private_object_cache.py upload `
+            '.third_party/battle-realms-recomp/build/recomp/obj' `
+            'private-object-cache/aoe2-object-candidates.zip' `
+            'restricted-diagnostics/object-cache-upload.status' `
+            '${{ github.run_id }}'
+          Remove-Item Env:GH_TOKEN
+          $status = (Get-Content -Raw 'restricted-diagnostics/object-cache-upload.status').Trim()
+          Write-Host "Private object cache status: $status"
 
       - name: Restore Gradle dependency and wrapper downloads
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
@@ -673,7 +787,7 @@ jobs:
             --title $nightlyName `
             --notes-file $notesPath *> restricted-diagnostics/private-release-upload.log
           if ($LASTEXITCODE -ne 0) { throw 'Private nightly release upload failed' }
-          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "`nPrivate device-test APK published as $nightlyName ($tag), SHA-256 $apkHash."
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "`nPrivate device-test APK published to the private repository."
 
       - name: Preserve restricted failure diagnostics in the private repository
         if: failure()
