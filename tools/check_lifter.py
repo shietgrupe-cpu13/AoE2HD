@@ -24,6 +24,7 @@ for hexcode in ("f2c3", "f2c21000", "c3", "c21000", "f2ae"):
         assert not isinstance(ins, MpxBranch)
         continue
     assert ins.mnemonic == "ret" and not has_fallthrough(ins.mnemonic)
+    cpu.begin_function()
     stmts = cpu.translate(ins, 0x1000)
     u = Uc(UC_ARCH_X86, UC_MODE_32)
     u.mem_map(0x1000, 0x3000)
@@ -45,6 +46,7 @@ for hexcode, mnemonic in branches.items():
     assert isinstance(ins, MpxBranch) and not isinstance(ins, NearReturn)
     assert ins.mnemonic == mnemonic and ins.size == len(bytes.fromhex(hexcode))
     assert ins.bytes == bytes.fromhex(hexcode)
+    cpu.begin_function()
     assert cpu.translate(ins, 0x1000), f"BND {mnemonic} did not translate"
     if mnemonic == "jmp":
         assert not has_fallthrough(ins.mnemonic)
