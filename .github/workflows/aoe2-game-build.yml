@@ -73,6 +73,18 @@ jobs:
             gamefiles/steam_appid.txt
             ci/prepare_eendor_aoe2_app.py
             ci/templates/win32_version.c
+            ci/templates/win32_d3dx9_texture.c
+            ci/templates/win32_d3dx9_effect.c
+            ci/templates/aoe2hd_texture_decode.c
+            ci/templates/aoe2hd_texture_decode.h
+            ci/templates/aoe2hd_effect_program.c
+            ci/templates/aoe2hd_effect_program.h
+            ci/templates/aoe2hd_effect_draw.inc
+            ci/vendor/stb_image.h
+            ci/test_texture_decode.py
+            ci/test_aoe2_effect_com.py
+            ci/fixtures/texture_3x5.jpg
+            ci/test_aoe2_effect_runtime.py
             ci/test_eendor_aoe2_injection.py
             ci/test_prepare_eendor_aoe2_app.py
             ci/audit_guest_import_collisions.py
@@ -113,6 +125,14 @@ jobs:
           path: .third_party/battle-realms-recomp
           persist-credentials: false
 
+      - name: Check out pinned zlib MojoShader source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: icculus/mojoshader
+          ref: d4b40d87737d770fd62f256f9e718a65d223504f
+          path: .third_party/mojoshader
+          persist-credentials: false
+
       - name: Verify private runtime adapter injection fixtures
         shell: pwsh
         env:
@@ -122,6 +142,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'restricted-diagnostics' | Out-Null
           $suites = @(
             @('.private/ci/test_prepare_eendor_aoe2_app.py', 'adapter-fixtures'),
+            @('.private/ci/test_texture_decode.py', 'texture-decoder-fixtures'),
+            @('.private/ci/test_aoe2_effect_com.py', 'effect-com-vtable-contract'),
             @('.private/ci/test_eendor_aoe2_injection.py', 'runtime-injection-fixtures'),
             @('.private/ci/test_guest_import_collision_audit.py', 'import-collision-fixtures'),
             @('.private/ci/test_import_audit.py', 'import-audit-fixtures')
@@ -436,6 +458,30 @@ jobs:
             --exe 'AoK HD.exe' `
             --exe-sha256 $exeHash *> restricted-diagnostics/app-adaptation.log
           if ($LASTEXITCODE -ne 0) { throw 'Android app adaptation failed; private diagnostic bundle will be retained' }
+
+      - name: AArch64 syntax-check the injected D3DX effect and texture runtime
+        shell: pwsh
+        env:
+          AOE2_EENDOR_RUNTIME: .third_party/battle-realms-recomp/recomp/runtime
+          AOE2_TEST_EENDOR_GENERATED: .third_party/battle-realms-recomp/build/recomp/src
+          AOE2_MOJOSHADER_INCLUDE: .third_party/mojoshader
+        run: |
+          $ndk = Join-Path $env:ANDROID_HOME 'ndk/28.2.13676358'
+          $toolchain = Join-Path $ndk 'toolchains/llvm/prebuilt/windows-x86_64'
+          $clang = Join-Path $toolchain 'bin/clang.exe'
+          $env:AOE2_TEST_AARCH64_CLANG = $clang
+          $env:AOE2_TEST_AARCH64_SYSROOT = Join-Path $toolchain 'sysroot'
+          $runtime = '.third_party/battle-realms-recomp/recomp/runtime'
+          $generated = '.third_party/battle-realms-recomp/build/recomp/src'
+          foreach ($source in @('win32_d3dx9_texture.c', 'aoe2hd_texture_decode.c')) {
+            & $clang '--target=aarch64-linux-android24' "--sysroot=$(Join-Path $toolchain 'sysroot')" `
+              -std=c11 -Wall -Wextra -Werror -fsyntax-only `
+              -I $runtime -I $generated (Join-Path $runtime $source)
+            if ($LASTEXITCODE -ne 0) { throw "AArch64 syntax check failed: $source" }
+          }
+          $env:AOE2_TEST_TMPDIR = Join-Path $env:RUNNER_TEMP 'aoe2-effect-runtime-syntax'
+          python -B .private/ci/test_aoe2_effect_runtime.py *> restricted-diagnostics/effect-runtime-syntax.log
+          if ($LASTEXITCODE -ne 0) { throw 'MojoShader programmable draw runtime AArch64 syntax check failed' }
 
       - name: Audit all imported APIs against the adapted runtime
         shell: pwsh

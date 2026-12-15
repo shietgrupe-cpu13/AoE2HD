@@ -18,7 +18,10 @@ set(PROFILE_ARB1_NV OFF)
 set(PROFILE_METAL OFF)
 set(PROFILE_SPIRV OFF)
 set(PROFILE_GLSPIRV OFF)
-set(EFFECT_SUPPORT OFF)
+# AoK HD ships compiled FX9 effects. Keep MojoShader's effect parser and
+# preshader evaluator available to the Android runtime as well as the shader
+# token translator; effect creation must not require a second parser.
+set(EFFECT_SUPPORT ON)
 FetchContent_Declare(mojoshader
     GIT_REPOSITORY https://github.com/icculus/mojoshader.git
     GIT_TAG d4b40d87737d770fd62f256f9e718a65d223504f
