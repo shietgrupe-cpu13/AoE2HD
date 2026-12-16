@@ -297,12 +297,19 @@ jobs:
             '.private/.public-core/tools/near_return.py',
             '.private/.public-core/tools/eendor_opcode_batch.py'
           ) + @(Get-ChildItem -LiteralPath '.third_party/battle-realms-recomp/recomp' -Recurse -Filter '*.py' -File | Sort-Object FullName | ForEach-Object FullName)
-          $hashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
-          $identity = @('translation-cache-schema=7-scheduler-guest-apis', 'public-decoder=1006792cf13a6914dff3417fc6e60beb7e7f1d92', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'goldberg-guest-module-v1', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
+          # Preserve the previous full-adapter identity as a one-time fallback.
+          $legacyHashes = foreach ($file in $files) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
+          $legacyIdentity = @('translation-cache-schema=7-scheduler-guest-apis', 'public-decoder=1006792cf13a6914dff3417fc6e60beb7e7f1d92', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'goldberg-guest-module-v1', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $legacyHashes
+          $legacyBytes = [Text.Encoding]::UTF8.GetBytes(($legacyIdentity -join "`n"))
+          $legacyKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($legacyBytes)).ToLowerInvariant()
+          $translationFiles = @($files | Where-Object { $_ -ne '.private/ci/prepare_eendor_aoe2_app.py' })
+          $hashes = foreach ($file in $translationFiles) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
+          $identity = @('translation-cache-schema=8-translation-only', 'public-decoder=1006792cf13a6914dff3417fc6e60beb7e7f1d92', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'goldberg-guest-module-v1', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
           $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join "`n"))
           $cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
           New-Item -ItemType Directory -Force -Path 'private-lift-cache' | Out-Null
           Set-Content -LiteralPath 'private-lift-cache/cache-tag.txt' -Value "aokhd-lift-$cacheKey" -NoNewline -Encoding ascii
+          Set-Content -LiteralPath 'private-lift-cache/legacy-cache-tag.txt' -Value "aokhd-lift-$legacyKey" -NoNewline -Encoding ascii
           'AOE_LIFT_CACHE_HIT=false' >> $env:GITHUB_ENV
 
       - name: Stage private image metadata for either cache path
@@ -322,13 +329,29 @@ jobs:
           GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
         run: |
           $tag = Get-Content -Raw -LiteralPath 'private-lift-cache/cache-tag.txt'
-          python -B .github/scripts/private_lift_cache.py download $tag 'private-lift-cache' 'private-lift-cache/cache-status.txt' *> restricted-diagnostics/lift-cache-download.log
+          $legacyTag = Get-Content -Raw -LiteralPath 'private-lift-cache/legacy-cache-tag.txt'
+          $currentDir = 'private-lift-cache/candidates/current'
+          python -B .github/scripts/private_lift_cache.py download $tag $currentDir 'private-lift-cache/current-cache-status.txt' *> restricted-diagnostics/lift-cache-download.log
           $cacheCommand = $LASTEXITCODE
-          Remove-Item Env:GH_TOKEN
           if ($cacheCommand -ne 0) { throw 'Private translation cache lookup failed; restricted diagnostics will be retained' }
-          $cacheStatus = (Get-Content -Raw -LiteralPath 'private-lift-cache/cache-status.txt').Trim()
+          $cacheStatus = (Get-Content -Raw -LiteralPath 'private-lift-cache/current-cache-status.txt').Trim()
+          $selectedDir = $currentDir
+          $promoteLegacy = $false
+          if ($cacheStatus -eq 'MISS' -and $legacyTag -ne $tag) {
+            $legacyDir = 'private-lift-cache/candidates/legacy'
+            python -B .github/scripts/private_lift_cache.py download $legacyTag $legacyDir 'private-lift-cache/legacy-cache-status.txt' *> restricted-diagnostics/legacy-lift-cache-download.log
+            $legacyCommand = $LASTEXITCODE
+            if ($legacyCommand -ne 0) { throw 'Legacy private translation cache lookup failed; restricted diagnostics will be retained' }
+            $legacyStatus = (Get-Content -Raw -LiteralPath 'private-lift-cache/legacy-cache-status.txt').Trim()
+            if ($legacyStatus -eq 'HIT') {
+              $cacheStatus = 'HIT'
+              $selectedDir = $legacyDir
+              $promoteLegacy = $true
+            }
+          }
+          Remove-Item Env:GH_TOKEN
           if ($cacheStatus -eq 'HIT') {
-            Expand-Archive -LiteralPath 'private-lift-cache/aoe2-lift-cache.zip' -DestinationPath 'private-lift-cache/unpacked' -Force
+            Expand-Archive -LiteralPath (Join-Path $selectedDir 'aoe2-lift-cache.zip') -DestinationPath 'private-lift-cache/unpacked' -Force
             $build = Join-Path (Resolve-Path '.third_party/battle-realms-recomp') 'build/recomp'
             Copy-Item -Path 'private-lift-cache/unpacked/src/*' -Destination (Join-Path $build 'src') -Recurse -Force
             New-Item -ItemType Directory -Force -Path (Join-Path $build 'reports') | Out-Null
@@ -339,7 +362,12 @@ jobs:
             Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/steam_api-blockers.json' -Destination (Join-Path $build 'reports/steam_api-blockers.json') -Force
             Copy-Item -LiteralPath 'private-lift-cache/unpacked/reports/steam_api-lift-report.json' -Destination (Join-Path $build 'reports/steam_api-lift-report.json') -Force
             'AOE_LIFT_CACHE_HIT=true' >> $env:GITHUB_ENV
-            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact translation output restored from the private cache.'
+            if ($promoteLegacy) {
+              'AOE_LIFT_CACHE_PROMOTE=true' >> $env:GITHUB_ENV
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact raw translation output restored from the legacy private cache; successful outputs will be promoted to the translation-only cache key.'
+            } else {
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact translation output restored from the private cache.'
+            }
           } elseif ($cacheStatus -eq 'MISS') {
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Exact private translation cache unavailable; translating this input once.'
           } else {
@@ -446,7 +474,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Private dispatcher coverage audit completed; detailed counts and addresses are retained only with private build evidence.'
 
       - name: Save exact translated sources to a private release cache
-        if: success() && env.AOE_LIFT_CACHE_HIT != 'true'
+        if: success() && (env.AOE_LIFT_CACHE_HIT != 'true' || env.AOE_LIFT_CACHE_PROMOTE == 'true')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
