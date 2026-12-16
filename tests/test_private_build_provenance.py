@@ -34,6 +34,13 @@ class PrivateBuildProvenanceTests(unittest.TestCase):
     def test_effect_value_layout_template_is_fetched_for_adapter_preflight(self):
         self.assertIn("ci/templates/aoe2hd_effect_value_layout.h", WORKFLOW)
 
+    def test_present_fixture_source_is_checked_out_and_gates_apk_publication(self):
+        self.assertIn("path: public-tests", WORKFLOW)
+        self.assertIn("ref: ${{ github.sha }}", WORKFLOW)
+        self.assertIn("tests/present_compositor_gles_fixture.c", WORKFLOW)
+        self.assertIn("public-tests/tests/present_compositor_gles_fixture.c", WORKFLOW)
+        self.assertRegex(WORKFLOW, r"needs:\s+\[preflight, private-integration-gate\]")
+
 
 if __name__ == "__main__":
     unittest.main()
