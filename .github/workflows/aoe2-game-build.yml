@@ -83,6 +83,7 @@ jobs:
             ci/templates/win32_version.c
             ci/templates/win32_d3dx9_texture.c
             ci/templates/win32_d3dx9_effect.c
+            ci/templates/aoe2hd_effect_value_layout.h
             ci/templates/aoe2hd_texture_decode.c
             ci/templates/aoe2hd_texture_decode.h
             ci/templates/aoe2hd_effect_program.c
@@ -91,6 +92,8 @@ jobs:
             ci/vendor/stb_image.h
             ci/test_texture_decode.py
             ci/test_aoe2_effect_com.py
+            ci/fixtures/aoe2hd_effect_value_layout.c
+            ci/test_aoe2_effect_value_layout.py
             ci/fixtures/texture_3x5.jpg
             ci/test_aoe2_effect_runtime.py
             ci/test_eendor_aoe2_injection.py
@@ -167,6 +170,7 @@ jobs:
             @('.private/ci/test_prepare_eendor_aoe2_app.py', 'adapter-fixtures'),
             @('.private/ci/test_texture_decode.py', 'texture-decoder-fixtures'),
             @('.private/ci/test_aoe2_effect_com.py', 'effect-com-vtable-contract'),
+            @('.private/ci/test_aoe2_effect_value_layout.py', 'effect-value-layout'),
             @('.private/ci/test_device_startup.py', 'device-startup-report-contract'),
             @('.private/ci/test_device_screenshot_capture.py', 'foreground-screenshot-contract'),
             @('.private/ci/test_eendor_aoe2_injection.py', 'runtime-injection-fixtures'),
