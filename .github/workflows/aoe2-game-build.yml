@@ -96,6 +96,7 @@ jobs:
             ci/translation_regions.py
             ci/verify_dispatch_coverage.py
             ci/reuse_objects.py
+            ci/test_reuse_object_cache.py
             ci/verify_aoe2_private_inputs.py
             ci/verify_steam_guest_module.py
             ci/test_verify_steam_guest_module.py
@@ -512,6 +513,10 @@ jobs:
           Remove-Item Env:GH_TOKEN
           python -B .private/ci/reuse_objects.py *> restricted-diagnostics/reuse-objects.log
           if ($LASTEXITCODE -ne 0) { throw 'Independent runtime object staging failed' }
+          python -B .private/ci/test_reuse_object_cache.py `
+            --root '.third_party/battle-realms-recomp' `
+            --archive 'runtime-d684bfc.zip' *> restricted-diagnostics/object-cache-fixtures.log
+          if ($LASTEXITCODE -ne 0) { throw 'Incremental ARM64 object-cache fixture failed' }
 
       - name: Restore private ARM64 object candidates
         shell: pwsh
@@ -534,6 +539,7 @@ jobs:
           }
 
       - name: Build the pinned Eendor runtime and full ARM64 archive
+        id: archive-build
         shell: pwsh
         working-directory: .third_party/battle-realms-recomp
         run: |
@@ -628,6 +634,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'ARM64 archive validated for Android packaging.'
 
       - name: Save private validated ARM64 object candidates
+        if: ${{ always() && (steps.archive-build.outcome == 'success' || steps.archive-build.outcome == 'failure') }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
