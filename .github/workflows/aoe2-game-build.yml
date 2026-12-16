@@ -95,6 +95,9 @@ jobs:
             ci/test_aoe2_effect_runtime.py
             ci/test_eendor_aoe2_injection.py
             ci/test_prepare_eendor_aoe2_app.py
+            ci/device_startup.py
+            ci/test_device_startup.py
+            ci/test_device_screenshot_capture.py
             ci/audit_guest_import_collisions.py
             ci/test_guest_import_collision_audit.py
             ci/batch_lift.py
@@ -164,6 +167,8 @@ jobs:
             @('.private/ci/test_prepare_eendor_aoe2_app.py', 'adapter-fixtures'),
             @('.private/ci/test_texture_decode.py', 'texture-decoder-fixtures'),
             @('.private/ci/test_aoe2_effect_com.py', 'effect-com-vtable-contract'),
+            @('.private/ci/test_device_startup.py', 'device-startup-report-contract'),
+            @('.private/ci/test_device_screenshot_capture.py', 'foreground-screenshot-contract'),
             @('.private/ci/test_eendor_aoe2_injection.py', 'runtime-injection-fixtures'),
             @('.private/ci/test_guest_import_collision_audit.py', 'import-collision-fixtures'),
             @('.private/ci/test_import_audit.py', 'import-audit-fixtures')
