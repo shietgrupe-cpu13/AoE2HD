@@ -98,11 +98,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build build-essential libegl1-mesa-dev libgles2-mesa-dev
 
+      - name: Check out the public synthetic fixture source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: public-tests
+          sparse-checkout: |
+            tests/present_compositor_gles_fixture.c
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Run public synthetic Mesa/GLES Present and compositor pixel fixture
         shell: bash
         run: |
           cc -std=c11 -O2 -Wall -Wextra -Werror \
-            tests/present_compositor_gles_fixture.c \
+            public-tests/tests/present_compositor_gles_fixture.c \
             -lEGL -lGLESv2 -o "$RUNNER_TEMP/aoe2hd-present-gles-fixture"
           LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless \
             "$RUNNER_TEMP/aoe2hd-present-gles-fixture"
