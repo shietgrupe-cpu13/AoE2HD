@@ -869,8 +869,8 @@ jobs:
           $symbolMap = Join-Path $nightlyDir 'runtime-symbols.txt'
           & $llvmNm -D --demangle --defined-only $nativeSymbols | Set-Content -LiteralPath $symbolMap -Encoding ascii
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $symbolMap -PathType Leaf) -or (Get-Item -LiteralPath $symbolMap).Length -eq 0) { throw 'Private runtime symbol map is empty or llvm-nm failed' }
-          $reportData.runtime_symbols_file = 'runtime-symbols.txt'
-          $reportData.runtime_symbols_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $symbolMap).Hash.ToLowerInvariant()
+          Add-Member -InputObject $reportData -NotePropertyName runtime_symbols_file -NotePropertyValue 'runtime-symbols.txt' -Force
+          Add-Member -InputObject $reportData -NotePropertyName runtime_symbols_sha256 -NotePropertyValue ((Get-FileHash -Algorithm SHA256 -LiteralPath $symbolMap).Hash.ToLowerInvariant()) -Force
           $reportData | ConvertTo-Json | Set-Content -LiteralPath $report -Encoding utf8
           Remove-Item -LiteralPath $nativeSymbols -Force
           $symbols = $symbolMap
