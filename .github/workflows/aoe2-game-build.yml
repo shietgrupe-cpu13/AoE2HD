@@ -52,9 +52,94 @@ jobs:
           cmake --build build/public-preflight --parallel 2
           ctest --test-dir build/public-preflight --output-on-failure
 
-  archive:
+  private-integration-gate:
     if: github.repository == 'shietgrupe-cpu13/AoE2HD'
     needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      private_revision: ${{ steps.private_revision.outputs.sha }}
+    steps:
+      - name: Check out restricted fixture inputs
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: shietgrupe-cpu13/AoE2HDFiles
+          ref: ${{ github.event.inputs.private_ref || 'main' }}
+          token: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+          path: .private
+          lfs: false
+          sparse-checkout: |
+            gamefiles/resources/_common/shaders/*.fxo
+            ci/host_effect/**
+            ci/run_effect_gles_fixture.sh
+            ci/templates/aoe2hd_effect_program.c
+            ci/templates/aoe2hd_effect_program.h
+          sparse-checkout-cone-mode: false
+          persist-credentials: true
+
+      - name: Record exact private fixture revision
+        id: private_revision
+        shell: bash
+        run: |
+          sha="$(git -C .private rev-parse HEAD)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check out pinned zlib MojoShader source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: icculus/mojoshader
+          ref: d4b40d87737d770fd62f256f9e718a65d223504f
+          path: .third_party/mojoshader
+          persist-credentials: false
+
+      - name: Install private fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build build-essential libegl1-mesa-dev libgles2-mesa-dev
+
+      - name: Run restricted GLES compatibility gate
+        shell: bash
+        env:
+          PRIVATE_REVISION: ${{ steps.private_revision.outputs.sha }}
+        run: |
+          mkdir -p .private/ci/host_effect/.results
+          log=".private/ci/host_effect/.results/renderer-${GITHUB_RUN_ID}.log"
+          set +e
+          bash .private/ci/run_effect_gles_fixture.sh "$GITHUB_WORKSPACE" "$PRIVATE_REVISION" > "$log" 2>&1
+          result=$?
+          set -e
+          if [ "$result" -ne 0 ]; then
+            echo 'Private integration gate failed; restricted diagnostics are retained in AoE2HDFiles.' >&2
+            exit 1
+          fi
+
+      - name: Store renderer diagnostics in the private repository
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+        run: |
+          log=".private/ci/host_effect/.results/renderer-${GITHUB_RUN_ID}.log"
+          if [ ! -f "$log" ]; then
+            echo 'Private renderer fixture log was not created; no APK can be built.' >&2
+            exit 1
+          fi
+          tag="aokhd-renderer-fixture-${GITHUB_RUN_ID}"
+          if ! gh release create "$tag" "$log" \
+              --repo shietgrupe-cpu13/AoE2HDFiles \
+              --target main --prerelease \
+              --title "AoE2 private integration fixture ${GITHUB_RUN_ID}" \
+              --notes "Restricted integration fixture log for public run ${GITHUB_RUN_ID}; public source ${GITHUB_SHA}; private source ${{ steps.private_revision.outputs.sha }}." \
+              > "$RUNNER_TEMP/private-release-upload.log" 2>&1; then
+            echo 'Could not preserve renderer diagnostics in AoE2HDFiles.' >&2
+            exit 1
+          fi
+          echo 'Restricted renderer diagnostic saved in AoE2HDFiles.'
+
+  archive:
+    if: github.repository == 'shietgrupe-cpu13/AoE2HD'
+    needs: [preflight, private-integration-gate]
     runs-on: windows-2022
     timeout-minutes: 240
     steps:
@@ -67,7 +152,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: shietgrupe-cpu13/AoE2HDFiles
-          ref: ${{ github.event.inputs.private_ref || 'main' }}
+          ref: ${{ needs.private-integration-gate.outputs.private_revision }}
           token: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
           path: .private
           lfs: false
@@ -92,8 +177,11 @@ jobs:
             ci/vendor/stb_image.h
             ci/test_texture_decode.py
             ci/test_aoe2_effect_com.py
+            ci/fixtures/aoe2hd_effect_value_layout.c
+            ci/test_aoe2_effect_value_layout.py
             ci/fixtures/texture_3x5.jpg
             ci/test_aoe2_effect_runtime.py
+            ci/host_effect
             ci/test_eendor_aoe2_injection.py
             ci/test_prepare_eendor_aoe2_app.py
             ci/device_startup.py
