@@ -31,6 +31,9 @@ class PrivateBuildProvenanceTests(unittest.TestCase):
         self.assertIn("aoe2hd-device-bootstrap-v2", WORKFLOW)
         self.assertIn("private_integration_sha = $env:AOE2_PRIVATE_INTEGRATION_SHA", WORKFLOW)
 
+    def test_effect_value_layout_template_is_fetched_for_adapter_preflight(self):
+        self.assertIn("ci/templates/aoe2hd_effect_value_layout.h", WORKFLOW)
+
 
 if __name__ == "__main__":
     unittest.main()

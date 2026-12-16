@@ -87,6 +87,7 @@ jobs:
             ci/templates/aoe2hd_texture_decode.h
             ci/templates/aoe2hd_effect_program.c
             ci/templates/aoe2hd_effect_program.h
+            ci/templates/aoe2hd_effect_value_layout.h
             ci/templates/aoe2hd_effect_draw.inc
             ci/vendor/stb_image.h
             ci/test_texture_decode.py
