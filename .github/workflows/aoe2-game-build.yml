@@ -98,6 +98,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build build-essential libegl1-mesa-dev libgles2-mesa-dev
 
+      - name: Run public synthetic Mesa/GLES Present and compositor pixel fixture
+        shell: bash
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror \
+            tests/present_compositor_gles_fixture.c \
+            -lEGL -lGLESv2 -o "$RUNNER_TEMP/aoe2hd-present-gles-fixture"
+          LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless \
+            "$RUNNER_TEMP/aoe2hd-present-gles-fixture"
+
       - name: Run restricted GLES compatibility gate
         shell: bash
         env:
