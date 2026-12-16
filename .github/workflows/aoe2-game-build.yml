@@ -851,6 +851,29 @@ jobs:
           $reportData = Get-Content -Raw -LiteralPath $sourceReport | ConvertFrom-Json
           $reportData.apk_file = "$nightlyName.apk"
           $reportData | ConvertTo-Json | Set-Content -LiteralPath $report -Encoding utf8
+
+          # The symbol map is derived from the private game build and is
+          # published only in AoE2HDFiles, never as a public artifact/cache.
+          $nativeSymbols = Join-Path $nightlyDir 'librecompjni.so'
+          @'
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+          apk, output = sys.argv[1:3]
+          with ZipFile(apk) as archive:
+              Path(output).write_bytes(archive.read('lib/arm64-v8a/librecompjni.so'))
+          '@ | python - $nightlyApk $nativeSymbols
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $nativeSymbols -PathType Leaf)) { throw 'Could not extract the private ARM64 runtime library for symbol mapping' }
+          $llvmNm = Join-Path $env:ANDROID_HOME 'ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-nm.exe'
+          if (!(Test-Path -LiteralPath $llvmNm)) { throw 'NDK llvm-nm is unavailable for the private runtime symbol map' }
+          $symbolMap = Join-Path $nightlyDir 'runtime-symbols.txt'
+          & $llvmNm -D --demangle --defined-only $nativeSymbols | Set-Content -LiteralPath $symbolMap -Encoding ascii
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $symbolMap -PathType Leaf) -or (Get-Item -LiteralPath $symbolMap).Length -eq 0) { throw 'Private runtime symbol map is empty or llvm-nm failed' }
+          $reportData.runtime_symbols_file = 'runtime-symbols.txt'
+          $reportData.runtime_symbols_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $symbolMap).Hash.ToLowerInvariant()
+          $reportData | ConvertTo-Json | Set-Content -LiteralPath $report -Encoding utf8
+          Remove-Item -LiteralPath $nativeSymbols -Force
+          $symbols = $symbolMap
           $apkHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nightlyApk).Hash.ToLowerInvariant()
           if ($apkHash -ne $reportData.apk_sha256) { throw 'Nightly APK checksum differs from the validated build report' }
 
@@ -866,7 +889,7 @@ jobs:
           This build uses the persistent signer and increasing version codes for in-place updates. Do not uninstall the existing app if Android rejects an update.
           Game files are selected on the device and remain in place. This APK contains no game data.
           "@ | Set-Content -LiteralPath $notesPath -Encoding utf8
-          gh release create $tag $nightlyApk $report @privateEvidence `
+          gh release create $tag $nightlyApk $report $symbols @privateEvidence `
             --repo shietgrupe-cpu13/AoE2HDFiles `
             --target main `
             --prerelease `
