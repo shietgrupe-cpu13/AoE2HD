@@ -166,7 +166,7 @@ jobs:
       - name: Check out pinned MIT Eendor translator and runtime
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          repository: eendor/battle-realms-recomp
+          repository: sa-mis/battle-realms-recomp
           ref: 3d29e9e4b8ff71adba49af738d8b5a2b541e65a4
           path: .third_party/battle-realms-recomp
           persist-credentials: false
