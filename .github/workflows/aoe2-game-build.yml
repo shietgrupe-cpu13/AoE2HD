@@ -120,7 +120,26 @@ jobs:
             ci/android/AoEGameFolderImporter.java
             ci/android/AoE2GameFolderBrowser.java
             ci/android/AoE2LauncherScreen.java
+            ci/android/AoE2Shortcuts.java
+            ci/android/AoE2ShortcutRail.java
             ci/android/aoe2_launcher_icon.xml
+            ci/prepare_aoe2_touch.py
+            ci/test_aoe2_touch.py
+            ci/test_aoe2_touch_pixels.py
+            ci/test_aoe2_text.py
+            ci/fixtures/aoe2_text_fixture.c
+            ci/fixtures/Roboto-Medium.ttf
+            ci/fixtures/Roboto-Medium.NOTICE.txt
+            ci/templates/aoe2_gestures.h
+            ci/templates/aoe2_panels.h
+            ci/templates/aoe2_text.c
+            ci/templates/aoe2_text.h
+            ci/templates/aoe2_touch.c
+            ci/templates/aoe2_touch.h
+            ci/vendor/stb_truetype.h
+            ci/vendor/stb_truetype_impl.c
+            ci/fixtures/aoe2_touch_fixture.c
+            ci/fixtures/AoE2ShortcutsTest.java
           sparse-checkout-cone-mode: false
           persist-credentials: true
 
