@@ -34,6 +34,28 @@ class PrivateBuildProvenanceTests(unittest.TestCase):
     def test_effect_value_layout_template_is_fetched_for_adapter_preflight(self):
         self.assertIn("ci/templates/aoe2hd_effect_value_layout.h", WORKFLOW)
 
+    def test_archive_waits_for_private_fxos_to_render_on_headless_gles(self):
+        archive = re.search(
+            r"^  archive:\n(?P<body>.*?)(?=^  [a-z0-9_-]+:\n|\Z)",
+            WORKFLOW,
+            re.MULTILINE | re.DOTALL,
+        )
+        gate = re.search(
+            r"^  fxo-pixel-gate:\n(?P<body>.*?)(?=^  [a-z0-9_-]+:\n|\Z)",
+            WORKFLOW,
+            re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(archive)
+        self.assertIsNotNone(gate)
+        archive_body = archive.group("body")
+        gate_body = gate.group("body")
+        self.assertIn("needs: [preflight, fxo-pixel-gate]", archive_body)
+        self.assertIn("ci/run_effect_gles_fixture.sh", gate_body)
+        self.assertIn("gamefiles/resources/_common/shaders/*.fxo", gate_body)
+        self.assertIn("gh release create", gate_body)
+        self.assertIn("--repo shietgrupe-cpu13/AoE2HDFiles", gate_body)
+        self.assertNotIn("actions/upload-artifact", gate_body)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,9 +52,87 @@ jobs:
           cmake --build build/public-preflight --parallel 2
           ctest --test-dir build/public-preflight --output-on-failure
 
+  fxo-pixel-gate:
+    if: github.repository == 'shietgrupe-cpu13/AoE2HD'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out only the private FXO fixture inputs
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: shietgrupe-cpu13/AoE2HDFiles
+          ref: ${{ github.event.inputs.private_ref || 'main' }}
+          token: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+          path: .private
+          lfs: false
+          sparse-checkout: |
+            ci/run_effect_gles_fixture.sh
+            ci/host_effect/runtime_fixture.c
+            ci/host_effect/include/GLES3/gl3.h
+            ci/host_effect/include/d3d9_internal.h
+            ci/host_effect/android/log.h
+            ci/templates/aoe2hd_effect_program.c
+            ci/templates/aoe2hd_effect_program.h
+            ci/templates/aoe2hd_effect_value_layout.h
+            gamefiles/resources/_common/shaders/*.fxo
+          sparse-checkout-cone-mode: false
+          persist-credentials: true
+
+      - name: Check out pinned MojoShader source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: icculus/mojoshader
+          ref: d4b40d87737d770fd62f256f9e718a65d223504f
+          path: .third_party/mojoshader
+          persist-credentials: false
+
+      - name: Install Mesa headless fixture dependencies
+        shell: bash
+        run: |
+          diag="$RUNNER_TEMP/aoe2-private-fxo-diagnostics"
+          mkdir -p "$diag"
+          if ! sudo apt-get update >"$diag/gate.log" 2>&1; then
+            echo 'Private FXO/GLES gate setup failed; diagnostics will be retained privately.'
+            exit 1
+          fi
+          if ! sudo apt-get install -y glslang-tools libegl1-mesa-dev libgles2-mesa-dev >>"$diag/gate.log" 2>&1; then
+            echo 'Private FXO/GLES gate setup failed; diagnostics will be retained privately.'
+            exit 1
+          fi
+
+      - name: Run all six private FXOs through the Mesa GLES pixel fixture
+        shell: bash
+        run: |
+          diag="$RUNNER_TEMP/aoe2-private-fxo-diagnostics"
+          private_sha="$(git -C .private rev-parse --verify HEAD 2>>"$diag/gate.log")"
+          if ! bash .private/ci/run_effect_gles_fixture.sh "$GITHUB_WORKSPACE" "$private_sha" >>"$diag/gate.log" 2>&1; then
+            echo 'Private FXO/GLES pixel validation failed; diagnostics will be retained privately.'
+            exit 1
+          fi
+          echo 'Private FXO/GLES pixel fixture passed.'
+
+      - name: Retain restricted FXO gate diagnostics privately on failure
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.AOE2_PRIVATE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          diag="$RUNNER_TEMP/aoe2-private-fxo-diagnostics"
+          if [[ ! -s "$diag/gate.log" ]]; then exit 0; fi
+          bundle="$RUNNER_TEMP/aoe2-private-fxo-gate-diagnostics.tar.gz"
+          tar -czf "$bundle" -C "$RUNNER_TEMP" aoe2-private-fxo-diagnostics
+          tag="aokhd-fxo-gate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" "$bundle" \
+            --repo shietgrupe-cpu13/AoE2HDFiles \
+            --target main --draft --prerelease \
+            --title 'Private AoE2 FXO GLES gate diagnostics' \
+            --notes 'Restricted FXO fixture output. Keep private.'
+          echo 'Restricted FXO gate diagnostics retained privately.'
+
   archive:
     if: github.repository == 'shietgrupe-cpu13/AoE2HD'
-    needs: preflight
+    needs: [preflight, fxo-pixel-gate]
     runs-on: windows-2022
     timeout-minutes: 240
     steps:
