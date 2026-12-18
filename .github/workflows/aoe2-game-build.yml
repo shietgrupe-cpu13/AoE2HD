@@ -79,7 +79,7 @@ jobs:
             gamefiles/AoK HD.exe
             gamefiles/steam_api.dll
             gamefiles/steam_appid.txt
-            ci/prepare_eendor_aoe2_app.py
+            ci/prepare_aoe2hd_app.py
             ci/templates/win32_version.c
             ci/templates/win32_d3dx9_texture.c
             ci/templates/win32_d3dx9_effect.c
@@ -94,8 +94,8 @@ jobs:
             ci/test_aoe2_effect_com.py
             ci/fixtures/texture_3x5.jpg
             ci/test_aoe2_effect_runtime.py
-            ci/test_eendor_aoe2_injection.py
-            ci/test_prepare_eendor_aoe2_app.py
+            ci/test_aoe2hd_injection.py
+            ci/test_prepare_aoe2hd_app.py
             ci/device_startup.py
             ci/test_device_startup.py
             ci/test_device_screenshot_capture.py
@@ -165,12 +165,12 @@ jobs:
           $env:AOE2_TEST_TMPDIR = Join-Path $env:RUNNER_TEMP 'aoe2-private-adapter-tests'
           New-Item -ItemType Directory -Force -Path 'restricted-diagnostics' | Out-Null
           $suites = @(
-            @('.private/ci/test_prepare_eendor_aoe2_app.py', 'adapter-fixtures'),
+            @('.private/ci/test_prepare_aoe2hd_app.py', 'adapter-fixtures'),
             @('.private/ci/test_texture_decode.py', 'texture-decoder-fixtures'),
             @('.private/ci/test_aoe2_effect_com.py', 'effect-com-vtable-contract'),
             @('.private/ci/test_device_startup.py', 'device-startup-report-contract'),
             @('.private/ci/test_device_screenshot_capture.py', 'foreground-screenshot-contract'),
-            @('.private/ci/test_eendor_aoe2_injection.py', 'runtime-injection-fixtures'),
+            @('.private/ci/test_aoe2hd_injection.py', 'runtime-injection-fixtures'),
             @('.private/ci/test_guest_import_collision_audit.py', 'import-collision-fixtures'),
             @('.private/ci/test_import_audit.py', 'import-audit-fixtures')
           )
@@ -291,7 +291,7 @@ jobs:
             '.private/recomp-input/steam_api-entrypoints.json',
             '.private/recomp-input/steam_api-brr-manifest.json',
             '.private/ci/batch_lift.py',
-            '.private/ci/prepare_eendor_aoe2_app.py',
+            '.private/ci/prepare_aoe2hd_app.py',
             '.private/ci/verify_steam_guest_module.py',
             '.private/ci/translation_regions.py',
             '.private/ci/verify_dispatch_coverage.py',
@@ -303,7 +303,7 @@ jobs:
           $legacyIdentity = @('translation-cache-schema=7-scheduler-guest-apis', 'public-decoder=1006792cf13a6914dff3417fc6e60beb7e7f1d92', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'goldberg-guest-module-v1', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $legacyHashes
           $legacyBytes = [Text.Encoding]::UTF8.GetBytes(($legacyIdentity -join "`n"))
           $legacyKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($legacyBytes)).ToLowerInvariant()
-          $translationFiles = @($files | Where-Object { $_ -ne '.private/ci/prepare_eendor_aoe2_app.py' })
+          $translationFiles = @($files | Where-Object { $_ -ne '.private/ci/prepare_aoe2hd_app.py' })
           $hashes = foreach ($file in $translationFiles) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() }
           $identity = @('translation-cache-schema=8-translation-only', 'public-decoder=1006792cf13a6914dff3417fc6e60beb7e7f1d92', 'eendor=3d29e9e4b8ff71adba49af738d8b5a2b541e65a4', 'goldberg-guest-module-v1', 'python=3.12.8', 'capstone=5.0.6', 'pefile=2023.2.7') + $hashes
           $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join "`n"))
@@ -506,7 +506,7 @@ jobs:
         shell: pwsh
         run: |
           $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath '.private/gamefiles/AoK HD.exe').Hash.ToLowerInvariant()
-          python .private/ci/prepare_eendor_aoe2_app.py `
+          python .private/ci/prepare_aoe2hd_app.py `
             --eendor-root '.third_party/battle-realms-recomp' `
             --public-core '.private/.public-core' `
             --exe 'AoK HD.exe' `
