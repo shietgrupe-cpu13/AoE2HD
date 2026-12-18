@@ -104,7 +104,7 @@ jobs:
             ci/audit_guest_import_collisions.py
             ci/test_guest_import_collision_audit.py
             ci/batch_lift.py
-            ci/test_eendor_opcode_batch.py
+            ci/test_aoe2hd_opcode_batch.py
             ci/test_translation_regions.py
             ci/test_dispatch_coverage.py
             ci/translation_regions.py
@@ -114,7 +114,7 @@ jobs:
             ci/verify_aoe2_private_inputs.py
             ci/verify_steam_guest_module.py
             ci/test_verify_steam_guest_module.py
-            ci/audit_eendor_imports.py
+            ci/audit_aoe2hd_imports.py
             ci/test_import_audit.py
             ci/android/AoEGameFolderImporter.java
             ci/android/AoE2GameFolderBrowser.java
@@ -281,7 +281,7 @@ jobs:
               throw "Pinned D3DX math core checkout is missing $path"
             }
           }
-          python -B .private/ci/test_eendor_opcode_batch.py `
+          python -B .private/ci/test_aoe2hd_opcode_batch.py `
             --eendor-recomp '.third_party/battle-realms-recomp/recomp' `
             --public-tools $decoder *> restricted-diagnostics/decoder-fixtures.log
           if ($LASTEXITCODE -ne 0) { throw 'Private pinned decoder fixtures failed; details are retained privately' }
@@ -569,7 +569,7 @@ jobs:
         shell: pwsh
         run: |
           $build = '.third_party/battle-realms-recomp/build/recomp'
-          python -B .private/ci/audit_eendor_imports.py `
+          python -B .private/ci/audit_aoe2hd_imports.py `
             --imports '.private/recomp-input/AoK-HD-brr-export.json' `
             --runtime '.third_party/battle-realms-recomp/recomp/runtime' `
             --usage-report (Join-Path $build 'reports/lift-report.json') `
