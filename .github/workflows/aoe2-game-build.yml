@@ -94,6 +94,8 @@ jobs:
             ci/test_aoe2_effect_com.py
             ci/fixtures/texture_3x5.jpg
             ci/test_aoe2_effect_runtime.py
+            ci/host_effect/runtime_fixture.c
+            ci/host_effect/include/d3d9_internal.h
             ci/test_aoe2hd_injection.py
             ci/test_prepare_aoe2hd_app.py
             ci/device_startup.py
