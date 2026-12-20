@@ -7,49 +7,39 @@ import os
 import shutil
 import subprocess
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 REPO = "shietgrupe-cpu13/AoE2HDFiles"
 TAG = "aokhd-object-candidates"
 PREFIX = "aoe2-object-candidates-"
-SCHEMA = "aoe2hd-object-candidates-v1"
+SCHEMA = 2
 
 
-def request_json(url: str, method: str = "GET") -> object:
-    token = os.environ.get("GH_TOKEN")
-    if not token:
-        raise RuntimeError("private cache credential unavailable")
-    request = urllib.request.Request(
-        url,
-        method=method,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "User-Agent": "AoE2HD-private-object-cache",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            if method == "DELETE":
-                return {}
-            return json.load(response)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return None
-        raise RuntimeError(f"private cache API returned {error.code}") from None
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-        raise RuntimeError("private cache API request failed") from None
+def _asset_timestamp(asset: dict) -> str:
+    return str(asset.get("createdAt") or asset.get("created_at") or "")
 
 
 def release() -> dict | None:
-    url = f"https://api.github.com/repos/{REPO}/releases/tags/{urllib.parse.quote(TAG, safe='')}"
-    value = request_json(url)
+    if not os.environ.get("GH_TOKEN"):
+        raise RuntimeError("private cache credential unavailable")
+    gh = shutil.which("gh")
+    if not gh:
+        raise RuntimeError("gh unavailable")
+    result = subprocess.run(
+        [gh, "release", "view", TAG, "--repo", REPO, "--json", "tagName,assets"],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        detail = f"{result.stderr}\n{result.stdout}".lower()
+        if "release not found" in detail:
+            return None
+        raise RuntimeError("private cache release lookup failed")
+    try:
+        value = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raise RuntimeError("private cache release metadata invalid") from None
     return value if isinstance(value, dict) else None
 
 
@@ -57,6 +47,38 @@ def _safe_object_name(name: str) -> bool:
     path = PurePosixPath(name)
     return (path.name == name and "/" not in name and "\\" not in name and
             name.endswith(".o") and name not in {".", ".."})
+
+
+def _valid_manifest(value: object) -> dict[str, dict] | None:
+    """Accept only per-TU v2 entries with complete relative dep hashes."""
+    if (not isinstance(value, dict) or set(value) != {"schema", "objects"} or
+            value.get("schema") != SCHEMA or not isinstance(value.get("objects"), dict)):
+        return None
+    objects = value["objects"]
+    if not objects or any(not _safe_object_name(name) for name in objects):
+        return None
+    for record in objects.values():
+        if not isinstance(record, dict) or set(record) != {"input", "digest", "deps"}:
+            return None
+        input_hash = record.get("input")
+        digest = record.get("digest")
+        deps = record.get("deps")
+        if (not isinstance(input_hash, str) or len(input_hash) != 64 or
+                any(char not in "0123456789abcdef" for char in input_hash) or
+                not isinstance(digest, str) or len(digest) != 64 or
+                any(char not in "0123456789abcdef" for char in digest) or
+                not isinstance(deps, dict) or not deps):
+            return None
+        for name, dep_hash in deps.items():
+            path = PurePosixPath(name) if isinstance(name, str) else None
+            windows_path = PureWindowsPath(name) if isinstance(name, str) else None
+            if (path is None or not name or path.as_posix() != name or "\\" in name or path.is_absolute() or
+                    windows_path.is_absolute() or windows_path.drive or
+                    any(part in {"", ".", ".."} for part in path.parts) or
+                    not isinstance(dep_hash, str) or len(dep_hash) != 64 or
+                    any(char not in "0123456789abcdef" for char in dep_hash)):
+                return None
+    return objects
 
 
 def _stream_sha256(stream) -> tuple[str, bytes]:
@@ -92,10 +114,11 @@ def valid_archive(path: Path, digest: str | None = None) -> bool:
             if set(names) != {"validated.json", *objects}:
                 return False
             manifest = json.loads(archive.read("validated.json"))
-            if not isinstance(manifest, dict):
+            objects_map = _valid_manifest(manifest)
+            if objects_map is None or set(objects_map) != set(objects):
                 return False
             for name in objects:
-                record = manifest.get(name)
+                record = objects_map.get(name)
                 with archive.open(name) as source:
                     object_digest, prefix = _stream_sha256(source)
                 if (not isinstance(record, dict) or not record.get("input") or
@@ -103,7 +126,7 @@ def valid_archive(path: Path, digest: str | None = None) -> bool:
                         len(prefix) < 64 or prefix[:6] != b"\x7fELF\x02\x01" or
                         prefix[16:18] != b"\x01\x00" or prefix[18:20] != b"\xb7\x00"):
                     return False
-            return set(manifest) == set(objects)
+            return True
     except (OSError, zipfile.BadZipFile, json.JSONDecodeError, KeyError, TypeError):
         return False
 
@@ -111,7 +134,7 @@ def valid_archive(path: Path, digest: str | None = None) -> bool:
 def latest_asset(release_info: dict) -> dict | None:
     assets = [a for a in release_info.get("assets", [])
               if a.get("name", "").startswith(PREFIX)]
-    return max(assets, key=lambda a: a.get("created_at", ""), default=None)
+    return max(assets, key=_asset_timestamp, default=None)
 
 
 def download(destination: Path, status: Path) -> int:
@@ -149,15 +172,15 @@ def download(destination: Path, status: Path) -> int:
         return 0
 
 
-def make_archive(objects: Path, archive_path: Path) -> int:
-    manifest_path = objects / "validated.json"
+def make_archive(objects_dir: Path, archive_path: Path) -> int:
+    manifest_path = objects_dir / "validated.json"
     if not manifest_path.is_file():
         return 2
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict) or not manifest or any(
-            not _safe_object_name(name) for name in manifest):
+    objects = _valid_manifest(manifest)
+    if objects is None:
         return 2
-    candidates = [objects / name for name in sorted(manifest)]
+    candidates = [objects_dir / name for name in sorted(objects)]
     if any(not candidate.is_file() for candidate in candidates):
         return 2
     archive_path.parent.mkdir(parents=True, exist_ok=True)
@@ -181,7 +204,7 @@ def upload(objects: Path, archive_path: Path, status: Path, run_id: str) -> int:
             create = subprocess.run(
                 [gh, "release", "create", TAG, "--repo", REPO, "--target", "main",
                  "--draft", "--prerelease", "--title", "Private ARM64 object candidates",
-                 "--notes", "Validated object candidates only; every object is rechecked against its exact compiler, flags, headers and source before reuse."],
+                 "--notes", "Validated object candidates only; every object is rechecked against its compiler, flags, source and exact depfile hashes before reuse."],
                 capture_output=True, text=True, check=False,
             )
             if create.returncode:
@@ -197,10 +220,15 @@ def upload(objects: Path, archive_path: Path, status: Path, run_id: str) -> int:
         info = release()
         assets = sorted(
             [a for a in (info or {}).get("assets", []) if a.get("name", "").startswith(PREFIX)],
-            key=lambda a: a.get("created_at", ""), reverse=True,
+            key=_asset_timestamp, reverse=True,
         )
         for old in assets[2:]:
-            request_json(f"https://api.github.com/repos/{REPO}/releases/assets/{old['id']}", "DELETE")
+            old_name = old.get("name")
+            if old_name:
+                subprocess.run(
+                    [gh, "release", "delete-asset", TAG, old_name, "--repo", REPO, "--yes"],
+                    capture_output=True, text=True, check=False,
+                )
         status.write_text("SAVED\n", encoding="ascii")
         return 0
     except Exception:
